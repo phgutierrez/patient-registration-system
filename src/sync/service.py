@@ -105,9 +105,17 @@ class SyncService:
         db.session.info['sync_applying'] = True
         try:
             for adapter in adapters_by_name().values():
-                for obj in adapter.model.query.all():
-                    if obj.get_sync_field_versions():
-                        continue
+                model = adapter.model
+                # Roda a cada inicialização: lê só id e versões e carrega o
+                # objeto completo apenas para o que ainda precisa entrar na fila.
+                pending = [
+                    row_id for row_id, raw in db.session.query(
+                        model.id, model.sync_field_versions,
+                    ).order_by(model.id).all()
+                    if not model.parse_field_versions(raw)
+                ]
+                for row_id in pending:
+                    obj = db.session.get(model, row_id)
                     if not obj.sync_uuid:
                         obj.sync_uuid = new_sync_uuid()
                     event_order, event_uuid = self.next_event_identity()

@@ -30,12 +30,16 @@ class SyncMixin:
         db.DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow
     )
 
-    def get_sync_field_versions(self) -> dict[str, str]:
+    @staticmethod
+    def parse_field_versions(raw) -> dict[str, str]:
         try:
-            value = json.loads(self.sync_field_versions or '{}')
+            value = json.loads(raw or '{}')
             return value if isinstance(value, dict) else {}
         except (TypeError, ValueError):
             return {}
+
+    def get_sync_field_versions(self) -> dict[str, str]:
+        return self.parse_field_versions(self.sync_field_versions)
 
     def set_sync_field_versions(self, versions: dict[str, str]) -> None:
         self.sync_field_versions = json.dumps(
