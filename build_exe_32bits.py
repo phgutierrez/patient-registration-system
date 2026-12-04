@@ -5,6 +5,7 @@ import shutil
 import hashlib
 import json
 import os
+import re
 import struct
 import subprocess
 import sys
@@ -31,6 +32,9 @@ CRYPTO_WHEEL = ROOT / 'build_support' / 'pycryptodome-3.23.0-cp37-abi3-win32.whl
 CRYPTO_WHEEL_SHA256 = '507dbead45474b62b2bbe318eb1c4c8ee641077532067fec9c1aa82c31f84886'
 BUILD_VERSION = APP_VERSION
 LAST_BUILD_FILE = BUILD_ROOT.parent / 'last_build_32bits.txt'
+VERSION_FILE_NAME = 'version_info.txt'
+KEEP_BUILD_RUNS = 3
+RUN_STAMP_PATTERN = re.compile(r'\d{8}_\d{6}_\d{6}')
 NETWORK_LAUNCHER_FILES = (
     (ROOT / 'Iniciar_Sistema_Rede.bat', 'Iniciar_Sistema_Rede.bat'),
     (ROOT / 'Iniciar_Sistema_Copia_Manual.bat', 'Iniciar_Sistema_Copia_Manual.bat'),
@@ -234,6 +238,7 @@ def build_arguments(dist_root: Path, run_root: Path) -> list[str]:
         '--python-option=O', f'--name={APP_NAME}', f'--distpath={dist_root}',
         f'--workpath={run_root / "work"}', f'--specpath={run_root / "spec"}',
         f'--icon={ROOT / "src" / "static" / "icon.ico"}',
+        f'--version-file={run_root / VERSION_FILE_NAME}',
         '--copy-metadata=flask', '--copy-metadata=flask-sqlalchemy',
         '--copy-metadata=flask-login', '--copy-metadata=flask-wtf',
         '--copy-metadata=waitress',
@@ -303,6 +308,11 @@ def validate_distribution(app_dir: Path) -> tuple[int, int]:
             log_path = Path(data_dir) / 'logs' / 'patient-registration.log'
             detail = log_path.read_text(encoding='utf-8', errors='replace') if log_path.exists() else 'sem log'
             raise RuntimeError(f'Autoverificação do executável falhou ({completed.returncode}):\n{detail[-4000:]}')
+        log_path = Path(data_dir) / 'logs' / 'patient-registration.log'
+        if log_path.exists():
+            for line in log_path.read_text(encoding='utf-8', errors='replace').splitlines():
+                if 'otimização do Python' in line:
+                    print(f'[INFO] EXE: {line.rsplit(" - ", 1)[-1]}')
 
     powershell = shutil.which('powershell') or shutil.which('powershell.exe')
     if powershell:
@@ -353,6 +363,41 @@ def copy_network_launcher_files(app_dir: Path) -> None:
     for source, destination in NETWORK_LAUNCHER_FILES:
         shutil.copy2(source, app_dir / destination)
 
+def write_version_file(run_root: Path, version: str = BUILD_VERSION) -> Path:
+    """Recurso de versão do Windows (aba Detalhes das propriedades do EXE)."""
+    numbers = tuple(int(part) for part in version.split('.')) + (0,)
+    strings = {
+        'FileDescription': 'Sistema de Solicitação de Cirurgia',
+        'FileVersion': version,
+        'InternalName': APP_NAME,
+        'OriginalFilename': f'{APP_NAME}.exe',
+        'ProductName': 'Sistema de Solicitação de Cirurgia',
+        'ProductVersion': version,
+    }
+    entries = ', '.join(f'StringStruct({key!r}, {value!r})' for key, value in strings.items())
+    path = run_root / VERSION_FILE_NAME
+    path.write_text(
+        f'VSVersionInfo(ffi=FixedFileInfo(filevers={numbers}, prodvers={numbers}, '
+        'mask=0x3f, flags=0x0, OS=0x40004, fileType=0x1, subtype=0x0, date=(0, 0)), '
+        f"kids=[StringFileInfo([StringTable('041604B0', [{entries}])]), "
+        "VarFileInfo([VarStruct('Translation', [1046, 1200])])])\n",
+        encoding='utf-8',
+    )
+    return path
+
+
+def prune_old_runs(runs_root: Path, keep: int = KEEP_BUILD_RUNS) -> None:
+    """Remove pastas de trabalho de builds antigos (apenas as criadas por este script)."""
+    if not runs_root.is_dir():
+        return
+    runs = sorted(
+        path for path in runs_root.iterdir()
+        if path.is_dir() and not path.is_symlink() and RUN_STAMP_PATTERN.fullmatch(path.name)
+    )
+    for old in runs[:max(len(runs) - keep, 0)]:
+        shutil.rmtree(old, ignore_errors=True)
+
+
 def find_user_data(output: Path) -> list[str]:
     """Itens na raiz da distribuição que podem conter dados de pacientes ou configuração."""
     if not output.is_dir():
@@ -388,6 +433,8 @@ def main() -> int:
     run_stamp = datetime.now().strftime('%Y%m%d_%H%M%S_%f')
     run_root = assert_within_project(BUILD_ROOT / 'runs' / run_stamp)
     run_root.mkdir(parents=True, exist_ok=True)
+    prune_old_runs(run_root.parent)
+    write_version_file(run_root)
     dist_root = assert_within_project(prepare_output(
         assert_within_project(DIST_ROOT),
         assert_within_project(ROOT / 'dist' / f'Sistema32bits_novo_{run_stamp}'),

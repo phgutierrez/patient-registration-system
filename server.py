@@ -26,8 +26,9 @@ from src.default_integrations import (
 logging.basicConfig(
     level=logging.INFO,
     format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
+    # No EXE sem console (--noconsole) não há stdout; o log em arquivo vem depois.
     handlers=[
-        logging.StreamHandler(sys.stdout)
+        logging.StreamHandler(sys.stdout) if sys.stdout else logging.NullHandler()
     ]
 )
 logger = logging.getLogger(__name__)
@@ -414,6 +415,7 @@ def main():
                 response = client.get('/health')
                 if response.status_code != 200:
                     raise RuntimeError(f'Autoverificação HTTP falhou: {response.status_code}')
+            logger.info('Nível de otimização do Python: %s', sys.flags.optimize)
             logger.info('Autoverificação concluída com sucesso.')
             if args.self_check and getattr(sys, 'frozen', False):
                 logging.shutdown()

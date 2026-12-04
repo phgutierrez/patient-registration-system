@@ -20,6 +20,10 @@ set "CRYPTO_WHEEL=build_support\pycryptodome-3.23.0-cp37-abi3-win32.whl"
 set "CRYPTO_SHA256=507DBEAD45474B62B2BBE318EB1C4C8EE641077532067FEC9C1AA82C31F84886"
 set "PIP_LOG=build\pip32.log"
 set "LAST_BUILD_FILE=build\last_build_32bits.txt"
+rem Opcional: se existir, fixa tambem as dependencias transitivas do build.
+set "CONSTRAINTS=build_support\constraints-win32.txt"
+set "CONSTRAINT_ARG="
+if exist "%CONSTRAINTS%" set "CONSTRAINT_ARG=-c %CONSTRAINTS%"
 
 if not exist "%GREENLET_WHEEL%" goto :wheel_missing
 if not exist "%CRYPTO_WHEEL%" goto :wheel_missing
@@ -74,7 +78,7 @@ echo [4/6] Instalando somente pacotes binarios, sem compilacao C...
 if errorlevel 1 goto :wheel_install_failed
 "%VENV_PYTHON%" -m pip install --disable-pip-version-check --no-deps --force-reinstall "%CRYPTO_WHEEL%" --log "%PIP_LOG%"
 if errorlevel 1 goto :wheel_install_failed
-"%VENV_PYTHON%" -m pip install --disable-pip-version-check --only-binary=:all: -r requirements.txt --log "%PIP_LOG%"
+"%VENV_PYTHON%" -m pip install --disable-pip-version-check --only-binary=:all: -r requirements.txt %CONSTRAINT_ARG% --log "%PIP_LOG%"
 if errorlevel 1 goto :dependency_failed
 
 echo [5/6] Validando dependencias binarias...
@@ -88,6 +92,7 @@ echo.
 "%VENV_PYTHON%" build_exe_32bits.py
 set "BUILD_RESULT=%ERRORLEVEL%"
 if not "%BUILD_RESULT%"=="0" goto :build_failed
+"%VENV_PYTHON%" -m pip list --disable-pip-version-check --format=freeze > "build\constraints-win32.txt"
 
 echo.
 echo ================================================================

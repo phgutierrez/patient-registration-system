@@ -104,6 +104,27 @@ class Build32BitsConfigurationTests(unittest.TestCase):
             self.assertEqual(dist, build_exe_32bits.prepare_output(dist, fallback))
             self.assertFalse(output.exists())
 
+    def test_version_file_is_generated_and_passed_to_pyinstaller(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as root:
+            path = build_exe_32bits.write_version_file(Path(root), '3.4.5')
+            text = path.read_text(encoding='utf-8')
+            compile(text, str(path), 'eval')
+            self.assertIn('filevers=(3, 4, 5, 0)', text)
+            args = build_exe_32bits.build_arguments(Path(root) / 'dist', Path(root))
+            self.assertIn(f'--version-file={path}', args)
+
+    def test_only_old_build_runs_are_pruned(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as root:
+            runs = Path(root)
+            stamps = [f'2026010{day}_120000_000000' for day in range(1, 6)]
+            for name in (*stamps, 'anotacoes'):
+                (runs / name).mkdir()
+            build_exe_32bits.prune_old_runs(runs, keep=2)
+            self.assertEqual(sorted([*stamps[-2:], 'anotacoes']),
+                             sorted(path.name for path in runs.iterdir()))
+
 
 if __name__ == '__main__':
     unittest.main()
