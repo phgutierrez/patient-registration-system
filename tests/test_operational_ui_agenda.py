@@ -190,12 +190,9 @@ class OperationalUiAgendaTests(unittest.TestCase):
         self.assertNotIn(b'<style>', response.data)
 
         source = (Path(__file__).resolve().parents[1] / 'src' / 'static' / 'js' / 'app-shell.js').read_text(encoding='utf-8')
-        legacy_css = (Path(__file__).resolve().parents[1] / 'src' / 'static' / 'css' / 'styles.css').read_text(encoding='utf-8')
         self.assertEqual(1, source.count("menuToggle?.addEventListener('click'"))
         self.assertIn("storedState === null ? true", source)
         self.assertIn("event.key === 'Escape'", source)
-        self.assertNotIn('header {', legacy_css)
-        self.assertNotIn('form {', legacy_css)
 
     def test_new_patient_uses_compact_assets_and_preserves_access_lookup(self):
         response = self.client.get('/patients/patient/new')

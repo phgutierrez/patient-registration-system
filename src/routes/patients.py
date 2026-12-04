@@ -1,4 +1,4 @@
-from datetime import datetime, date
+from datetime import datetime
 from flask import Blueprint, render_template, redirect, url_for, request, flash, jsonify, current_app
 from flask_login import login_required, current_user
 from src.models.patient import Patient
@@ -13,7 +13,6 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy import or_
 import time
 import logging
-from pathlib import Path
 from src.htmx_utils import render_page_or_partial
 
 patients = Blueprint('patients', __name__, url_prefix='/patients')

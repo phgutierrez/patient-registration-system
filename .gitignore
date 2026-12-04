@@ -36,6 +36,8 @@ develop-eggs/
 # Virtual Environments
 .venv/
 .venv-test/
+.venv32/
+.venv32_incompativel_*/
 venv/
 ENV/
 env/

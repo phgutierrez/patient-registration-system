@@ -5,7 +5,7 @@ import unicodedata
 from dataclasses import dataclass
 from difflib import SequenceMatcher
 from pathlib import Path
-from typing import Callable, Dict, FrozenSet, Iterable, Mapping, Optional, Set, Tuple
+from typing import Callable, FrozenSet, Iterable, Mapping, Optional, Set, Tuple
 
 import pymupdf
 

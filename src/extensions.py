@@ -6,7 +6,6 @@ from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
 from sqlalchemy import event
 from sqlalchemy.engine import Engine
-import sqlite3
 
 db = SQLAlchemy()
 login_manager = LoginManager()

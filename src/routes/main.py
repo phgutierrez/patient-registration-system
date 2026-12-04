@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import calendar as calendar_module
 import logging
 import re
 from datetime import date, datetime, timedelta
@@ -22,7 +21,7 @@ from src.runtime_security import (
 )
 from src.htmx_utils import render_page_or_partial
 from src.services.specialty_service import (
-    get_active_specialty, get_active_specialty_slug, get_specialty_settings,
+    get_active_specialty, get_specialty_settings,
     set_active_specialty_slug,
 )
 

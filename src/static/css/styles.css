@@ -1,6 +1,0 @@
-/*
- * Compatibilidade para templates autônomos antigos.
- * O layout ativo usa app-shell.css e estilos específicos por página.
- * Este arquivo permanece disponível sem seletores globais para evitar que
- * header, form, cards, botões ou containers sobrescrevam o Bootstrap.
- */

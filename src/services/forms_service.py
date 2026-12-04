@@ -17,7 +17,6 @@ from typing import Dict, Optional, List, Tuple
 from flask import current_app
 from difflib import SequenceMatcher
 from .forms_mapping import get_forms_mapping
-import time
 
 
 ORTHOPEDIST_CHOICES = [

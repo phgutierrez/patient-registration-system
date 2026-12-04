@@ -17,7 +17,7 @@ import urllib.request
 import uuid
 from dotenv import dotenv_values, set_key
 from src.default_integrations import (
-    DEFAULT_CALENDAR_ID, DEFAULT_CALENDAR_TZ, DEFAULT_CALENDAR_ICS_URL,
+    DEFAULT_CALENDAR_ID, DEFAULT_CALENDAR_TZ,
     DEFAULT_FORMS_EDIT_ID, DEFAULT_FORMS_PUBLIC_ID, DEFAULT_FORMS_VIEW_URL,
     PUBLIC_ENV_DEFAULTS, calendar_ics_url, forms_view_url,
 )
