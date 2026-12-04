@@ -17,6 +17,7 @@ from typing import Dict, Optional, List, Tuple
 from flask import current_app
 from difflib import SequenceMatcher
 from .forms_mapping import get_forms_mapping
+from src.opme import OPME_ITEMS
 
 
 ORTHOPEDIST_CHOICES = [
@@ -26,11 +27,7 @@ ORTHOPEDIST_CHOICES = [
     "Dr. Francisco Neto", "Dr. Bartolomeu",
 ]
 
-OPME_FORM_CHOICES = [
-    "Ilizarov Adulto", "Ilizarov Infantil", "Caixa 3,5mm", "Caixa 4,5mm",
-    "Placa angulada", "Fios de Kirschner", "Parafuso Canulado", "Âncora",
-    "Placa em 8", "Artrodese Coluna", "Não se aplica",
-]
+OPME_FORM_CHOICES = list(OPME_ITEMS)
 
 
 def get_forms_configuration() -> Tuple[str, str]:

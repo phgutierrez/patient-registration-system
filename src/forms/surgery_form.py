@@ -13,19 +13,9 @@ from wtforms import (
 from wtforms.validators import DataRequired, Length, Optional
 from wtforms.widgets import ListWidget, CheckboxInput
 
-OPME_CHOICES = [
-    ('Ilizarov Adulto', 'Ilizarov Adulto'),
-    ('Ilizarov Infantil', 'Ilizarov Infantil'),
-    ('Caixa 3,5mm', 'Caixa 3,5mm'),
-    ('Caixa 4,5mm', 'Caixa 4,5mm'),
-    ('Placa angulada', 'Placa angulada'),
-    ('Fios de Kirschner', 'Fios de Kirschner'),
-    ('Parafuso Canulado', 'Parafuso Canulado'),
-    ('Âncora', 'Âncora'),
-    ('Placa em 8', 'Placa em 8'),
-    ('Artrodese Coluna', 'Artrodese Coluna'),
-    ('Não se aplica', 'Não se aplica'),
-]
+from src.opme import OPME_ITEMS
+
+OPME_CHOICES = [(item, item) for item in OPME_ITEMS]
 
 
 class SurgeryRequestForm(FlaskForm):

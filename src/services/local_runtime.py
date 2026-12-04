@@ -13,8 +13,10 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 
+from src.version import APP_VERSION
 
-APP_RUNTIME_VERSION = '2.1.0-sync1'
+
+APP_RUNTIME_VERSION = APP_VERSION
 DRIVE_REMOTE = 4
 
 
