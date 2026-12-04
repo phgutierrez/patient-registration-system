@@ -169,18 +169,35 @@ def migrate_legacy_document_snapshots() -> int:
         or User.query.filter_by(sync_deleted=False).order_by(User.id).first()
     )
     migrated = 0
-    surgeries = SurgeryRequest.query.filter_by(sync_deleted=False).order_by(
-        SurgeryRequest.id
-    ).all()
-    for surgery in surgeries:
+    # Roda a cada inicialização: lê só as colunas necessárias e consulta os
+    # snapshots existentes de uma vez, carregando apenas as solicitações pendentes.
+    existing = set(
+        db.session.query(
+            GeneratedDocumentSnapshot.surgery_request_id,
+            GeneratedDocumentSnapshot.document_type,
+        ).filter_by(sync_deleted=False).all()
+    )
+    markers = (
+        db.session.query(
+            SurgeryRequest.id,
+            SurgeryRequest.pdf_filename,
+            SurgeryRequest.reserva_sangue,
+            SurgeryRequest.pdf_hemocomponente,
+        )
+        .filter(SurgeryRequest.sync_deleted.is_(False))
+        .order_by(SurgeryRequest.id)
+        .all()
+    )
+    for surgery_id, pdf_filename, reserva_sangue, pdf_hemocomponente in markers:
         requested_types = []
-        if surgery.pdf_filename:
+        if pdf_filename:
             requested_types.append('internacao')
-        if surgery.reserva_sangue and surgery.pdf_hemocomponente:
+        if reserva_sangue and pdf_hemocomponente:
             requested_types.append('hemocomponente')
         for document_type in requested_types:
-            if latest_snapshot(surgery.id, document_type) is not None:
+            if (surgery_id, document_type) in existing:
                 continue
+            surgery = db.session.get(SurgeryRequest, surgery_id)
             ensure_legacy_snapshot(surgery, document_type, fallback_user)
             migrated += 1
     return migrated
