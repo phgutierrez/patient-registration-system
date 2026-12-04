@@ -7,6 +7,7 @@ from src.pdf.snapshots import (
     create_request_snapshots, ensure_legacy_snapshot, render_snapshot,
 )
 from src.forms.surgery_form import SurgeryRequestForm
+from src.services.scheduling_service import confirm_schedule
 from src.runtime_security import (
     can_delete_surgery,
     ensure_patient_access,
@@ -17,14 +18,12 @@ from src.services.specialty_service import (
     get_active_specialty, get_procedure_choices, get_user_choices,
     get_procedure_code_map, get_sus_code_for_procedure, get_specialty_settings,
 )
-from datetime import datetime
 from io import BytesIO
 import os
 import logging
 import json
 import unicodedata
 import re
-import uuid
 
 surgery = Blueprint('surgery', __name__)
 logger = logging.getLogger(__name__)
@@ -587,13 +586,8 @@ def schedule_preview(id):
 def schedule_confirm(id):
     """
     Confirma e envia agendamento submetendo resposta ao Google Forms.
-    O Apps Script da planilha (onFormSubmit) criará o evento no calendário.
+    O fluxo fica em ``src.services.scheduling_service``.
     """
-    from src.services.forms_service import (
-        build_forms_payload, submit_form, get_forms_configuration,
-        validate_schedule_payload,
-    )
-    
     try:
         # Buscar solicitação e paciente
         surgery_request = SurgeryRequest.query.filter_by(id=id, sync_deleted=False).first_or_404()
@@ -601,171 +595,10 @@ def schedule_confirm(id):
         if access_error:
             return access_error
         patient = Patient.query.filter_by(id=surgery_request.patient_id, sync_deleted=False).first_or_404()
-        request_payload = request.get_json(silent=True) or {}
-
-        from src.sync import sync_service
-        runtime = sync_service.runtime
-        if runtime and runtime.ready:
-            try:
-                sync_service.sync_once()
-                db.session.refresh(surgery_request)
-            except Exception:
-                logger.warning(
-                    'Sincronização prévia indisponível para surgery_id=%s', id
-                )
-
-        if surgery_request.scheduled_result_uncertain:
-            return jsonify({
-                'ok': False,
-                'code': 'EXTERNAL_RESULT_UNCERTAIN',
-                'message': (
-                    'Uma tentativa anterior ficou com resultado incerto. '
-                    'Verifique o Google Forms antes de tentar novamente.'
-                ),
-                'attempt_id': surgery_request.scheduled_attempt_id,
-            }), 409
-
-        # Verificar se já foi agendado
-        if surgery_request.calendar_status == 'agendado':
-            return jsonify({
-                'ok': False,
-                'message': 'Esta cirurgia já foi agendada anteriormente',
-                'event_link': surgery_request.scheduled_event_link
-            }), 400
-        
-        # ISSUE 1 FIX: Use new configuration resolution with defaults
-        try:
-            public_id, view_url = get_forms_configuration()
-            logger.info(f"Using Forms configuration: {public_id[:8]}...")
-        except ValueError as e:
-            logger.error(f"Forms configuration error: {e}")
-            return jsonify({
-                'ok': False,
-                'message': 'Configuração do Google Forms indisponível para esta especialidade.'
-            }), 500
-        
-        # Timeout configurável
-        timeout = current_app.config.get('GOOGLE_FORMS_TIMEOUT', 10)
-        
-        # Montar payload
-        try:
-            defaults = build_forms_payload(surgery_request, patient)
-            payload = validate_schedule_payload(request_payload, defaults)
-            reference = f'[SOLICITACAO:{surgery_request.sync_uuid}]'
-            if reference not in payload['full_description']:
-                referenced_description = (
-                    payload['full_description'].rstrip() + '\n\n' + reference
-                )
-                if len(referenced_description) > 5000:
-                    raise ValueError(
-                        'Descrição muito longa para incluir a referência interna da solicitação.'
-                    )
-                payload['full_description'] = referenced_description
-        except ValueError as e:
-            return jsonify({
-                'ok': False,
-                'message': f'Dados incompletos: {str(e)}'
-            }), 400
-        
-        # Determinar public_id para submissão
-        form_public_id = None
-        if public_id:
-            form_public_id = public_id
-        else:
-            # tentar extrair do view_url
-            import re
-            m = re.search(r"/d/e/([A-Za-z0-9_-]+)/", view_url or '')
-            if m:
-                form_public_id = m.group(1)
-
-        coordination = None
-        attempt_id = str(uuid.uuid4())
-        if runtime and runtime.enabled:
-            from src.services.external_coordination import acquire_forms_lock
-            coordination = acquire_forms_lock(surgery_request.sync_uuid)
-            attempt_id = coordination.attempt_uuid
-            if not coordination.available and not request_payload.get(
-                'allow_offline_duplicate_risk', False
-            ):
-                return jsonify({
-                    'ok': False,
-                    'code': 'SYNC_OFFLINE_CONFIRMATION_REQUIRED',
-                    'requires_offline_confirmation': True,
-                    'message': (
-                        'A pasta de sincronização está indisponível. O envio '
-                        'pode ser duplicado por outra estação. Confirme para continuar.'
-                    ),
-                }), 409
-            if coordination.available and not coordination.acquired:
-                return jsonify({
-                    'ok': False,
-                    'code': 'EXTERNAL_ATTEMPT_IN_PROGRESS',
-                    'message': coordination.message,
-                }), 409
-
-        surgery_request.scheduled_attempt_id = attempt_id
-        surgery_request.scheduled_result_uncertain = True
-        surgery_request.calendar_status = 'enviando'
-        db.session.commit()
-        sync_service.wake()
-
-        try:
-            success, message, status_code = submit_form(
-                form_public_id, payload, timeout
-            )
-        finally:
-            if coordination is not None:
-                coordination.release()
-
-        if success:
-            # Atualizar registro com dados do agendamento
-            surgery_request.calendar_status = 'agendado'
-            surgery_request.scheduled_at = datetime.utcnow()
-            
-            # Não temos event_id/link direto (será criado pelo Apps Script da planilha)
-            # Mas podemos adicionar link para o Forms ou deixar None
-            surgery_request.scheduled_event_link = None  # Será criado pelo Apps Script
-            surgery_request.scheduled_result_uncertain = False
-            
-            db.session.commit()
-            
-            logger.info(f"Cirurgia {id} enviada ao Google Forms com sucesso")
-            
-            return jsonify({
-                'ok': True,
-                'message': 'Agendamento enviado com sucesso! O evento será criado automaticamente no Google Calendar.',
-                'scheduledAt': surgery_request.scheduled_at.isoformat(),
-                'attempt_id': attempt_id
-            })
-        else:
-            # Salvar status de erro
-            surgery_request.scheduled_result_uncertain = status_code in (500, 502, 504)
-            surgery_request.calendar_status = (
-                'incerto' if surgery_request.scheduled_result_uncertain else 'erro'
-            )
-            db.session.commit()
-            logger.error(f"Falha ao enviar cirurgia {id} ao Forms: {message} (status {status_code})")
-
-            # Se o erro foi de configuração do Forms (400 no service), retornar 400
-            if status_code == 400:
-                return jsonify({
-                    'ok': False,
-                    'message': message
-                }), 400
-
-            # Erros do Forms (400/403/404) - mapear para 502 Bad Gateway
-            if status_code in (400, 403, 404, 502):
-                return jsonify({
-                    'ok': False,
-                    'message': message
-                }), 502
-
-            # Outros erros: retornar 502 para falha externa
-            return jsonify({
-                'ok': False,
-                'message': f'Falha ao enviar: {message}'
-            }), 502
-            
+        body, status = confirm_schedule(
+            surgery_request, patient, request.get_json(silent=True) or {},
+        )
+        return jsonify(body), status
     except Exception as e:
         logger.error(f"Erro ao confirmar agendamento: {e}", exc_info=True)
         return jsonify({
