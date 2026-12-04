@@ -1,0 +1,99 @@
+{% from "surgery_control/_macros.html" import status_badge, procedure, suspension %}
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>{{ 'Relatório detalhado' if options.tipo == 'detalhado' else 'Relatório sintético' }} de cirurgias {{ options.de.strftime('%d-%m-%Y') }} a {{ options.ate.strftime('%d-%m-%Y') }}</title>
+  <link href="{{ url_for('static', filename='vendor/bootstrap/bootstrap.min.css') }}" rel="stylesheet">
+  {{ vite_css('surgery-control') }}
+</head>
+<body class="sc-report-body">
+<nav class="sc-report-actions" aria-label="Ações do relatório">
+  <button type="button" class="btn btn-primary" data-sc-print>Imprimir / Salvar em PDF</button>
+  <a class="btn btn-outline-primary" href="{{ other_url }}">{{ 'Ver sintético' if options.tipo == 'detalhado' else 'Ver detalhado' }}</a>
+  <a class="btn btn-outline-secondary" href="{{ back_url }}">Voltar ao controle</a>
+</nav>
+<main class="sc-report">
+  <header class="sc-report-head">
+    <h1>Controle de cirurgias — Ortopedia</h1>
+    <h2>{{ 'Relatório detalhado' if options.tipo == 'detalhado' else 'Relatório sintético' }}</h2>
+    <p>Data programada de <strong>{{ options.de.strftime('%d/%m/%Y') }}</strong> a <strong>{{ options.ate.strftime('%d/%m/%Y') }}</strong>
+       · Status: {{ status_labels[options.status] if options.status else 'todos' }}{% if options.q %} · Busca: {{ options.q }}{% endif %}</p>
+    <p class="sc-meta">Gerado em {{ generated_at.strftime('%d/%m/%Y %H:%M') }} por {{ generated_by }} · Dados lidos do Access em {{ synced_at.strftime('%d/%m/%Y %H:%M') }}{% if origin == 'cópia local' %} (cópia local){% endif %}</p>
+    <p class="sc-report-confidential">{{ 'Documento confidencial: contém dados identificáveis de pacientes.' if options.tipo == 'detalhado' else 'Uso interno: totais sem identificação de pacientes.' }}</p>
+  </header>
+
+  {% for note in notes %}<p class="sc-report-note">{{ note }}</p>{% endfor %}
+  {% for warning in warnings %}<p class="sc-report-note">Atenção: {{ warning }}</p>{% endfor %}
+  {% if undated_total %}<p class="sc-report-note">{{ undated_total }} cirurgia(s) sem data programada (ou com data inválida){% if undated_since %}, cadastradas desde {{ undated_since.strftime('%m/%Y') }},{% endif %} não entram neste relatório.</p>{% endif %}
+
+  <table class="sc-report-table sc-report-totals">
+    <thead><tr><th>Total</th><th>Sem resposta do bloco</th><th>Realizadas</th><th>Canceladas</th><th>Status desconhecido</th></tr></thead>
+    <tbody><tr><td>{{ data.counts.total }}</td><td>{{ data.counts.sem_resposta }}</td><td>{{ data.counts.realizada }}</td><td>{{ data.counts.cancelada }}</td><td>{{ data.counts.desconhecido }}</td></tr></tbody>
+  </table>
+
+  {% if not data.counts.total %}
+  <p>Nenhuma cirurgia encontrada no período com os filtros escolhidos.</p>
+  {% elif options.tipo == 'detalhado' %}
+    {% if data.shown < data.total %}<p class="sc-report-note"><strong>Relatório incompleto:</strong> exibidas {{ data.shown }} de {{ data.total }} cirurgias. Reduza o período ou filtre por status.</p>{% endif %}
+    {% for group in data.days %}
+    <section class="sc-report-day">
+      <h3>{{ weekdays[group.date.weekday()] }}, {{ group.date.strftime('%d/%m/%Y') }}
+        <small>{{ group.counts.total }} cirurgia(s) · {{ group.counts.sem_resposta }} sem resposta · {{ group.counts.realizada }} realizada(s) · {{ group.counts.cancelada }} cancelada(s){% if group.counts.desconhecido %} · {{ group.counts.desconhecido }} desconhecido(s){% endif %}</small></h3>
+      <table class="sc-report-table sc-report-detail">
+        <thead><tr><th>Prontuário</th><th>Paciente</th><th>Cadastro</th><th>Médico</th><th>Procedimento</th><th>Observações</th><th>Status / motivo</th></tr></thead>
+        <tbody>
+          {% for row in group.rows %}
+          <tr>
+            <td>{{ row.prontuario or '—' }}</td>
+            <td>{{ row.paciente or '—' }}</td>
+            <td>{{ row.cadastro.strftime('%d/%m/%Y') if row.cadastro else '—' }}</td>
+            <td>{{ row.medico or '—' }}</td>
+            <td>{{ procedure(row) }}</td>
+            <td class="sc-obs-cell">{{ row.observacoes or '—' }}</td>
+            <td>{{ status_badge(row) }}{{ suspension(row) }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </section>
+    {% endfor %}
+    <p><strong>Total geral: {{ data.total }} cirurgia(s).</strong></p>
+  {% else %}
+    {% for title, groups, is_procedure in [('Por médico solicitante', data.by_doctor, false), ('Por procedimento', data.by_procedure, true)] %}
+    <h3>{{ title }}</h3>
+    <table class="sc-report-table">
+      <thead><tr><th>{{ 'Procedimento' if is_procedure else 'Médico' }}</th><th>Total</th><th>Sem resposta</th><th>Realizadas</th><th>Canceladas</th><th>Desconhecido</th></tr></thead>
+      <tbody>
+        {% for group in groups %}
+        <tr>
+          <td>{{ group.label }}{% if is_procedure and group.sample.procedimento_codigo %} <small>({{ group.sample.procedimento_codigo }})</small>{% endif %}</td>
+          <td>{{ group.counts.total }}</td><td>{{ group.counts.sem_resposta }}</td><td>{{ group.counts.realizada }}</td><td>{{ group.counts.cancelada }}</td><td>{{ group.counts.desconhecido }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% endfor %}
+    <h3>Cancelamentos por motivo</h3>
+    {% set reasons = data.reasons %}
+    {% if not reasons.total %}<p>Nenhuma cirurgia cancelada.</p>
+    {% else %}
+    <table class="sc-report-table">
+      <thead><tr><th>Motivo (grupo)</th><th>Cancelamentos</th><th>% dos cancelamentos</th></tr></thead>
+      <tbody>
+        {% for group in reasons.groups %}
+        <tr><td>{{ group.grupo }}</td><td>{{ group.count }}</td><td>{{ (100 * group.count / reasons.total)|round(1) }}%</td></tr>
+        {% endfor %}
+        {% for label, count in [('Motivo não localizado', reasons.missing), ('Vínculo ambíguo (motivo não confirmado)', reasons.ambiguous), ('Divergente: registro do bloco indica realizada', reasons.divergent), ('Tabela de motivos indisponível', reasons.unavailable)] %}
+        {% if count %}<tr class="sc-report-unconfirmed"><td>{{ label }}</td><td>{{ count }}</td><td>{{ (100 * count / reasons.total)|round(1) }}%</td></tr>{% endif %}
+        {% endfor %}
+        <tr><th>Total</th><th>{{ reasons.total }}</th><th></th></tr>
+      </tbody>
+    </table>
+    {% endif %}
+  {% endif %}
+</main>
+{{ vite_js('surgery-control') }}
+</body>
+</html>

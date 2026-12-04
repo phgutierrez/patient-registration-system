@@ -28,16 +28,17 @@ logger = logging.getLogger(__name__)
 SURGERY_TABLE = 'Ocorrencias_SS'
 PROCEDURES_TABLE = 'tb_procedimentos_BC'
 SUSPENSIONS_TABLE = 'tb_registro_bC'  # registro do bloco: cirurgias realizadas e canceladas
-STALE_AFTER_SECONDS = 300  # snapshot mais velho que isto é servido e atualizado em segundo plano
-ERROR_COOLDOWN = 30  # após erro, não tenta de novo antes disso (salvo pedido do usuário)
+DEFAULT_REFRESH_MINUTES = 15  # snapshot mais velho que isto é servido e relido em segundo plano
+ERROR_COOLDOWN = 30  # sem dados carregados: após erro, não tenta de novo antes disso
 MAX_JOB_SECONDS = 600  # limite entre etapas de uma carga
 STUCK_AFTER_SECONDS = 900  # carga "presa" é descartada
 DEFAULT_HISTORY_MONTHS = 12
 RANGE_CHUNK_MONTHS = 6  # ao voltar no tempo, carrega blocos de 6 meses
 MAX_ROWS = 20000
 FETCH_BATCH = 500
-IN_BATCH = 100
+PROCEDURE_CAP = 100000  # tabela de referência: lida inteira (só código e nome)
 PROCEDURE_TTL = 24 * 3600
+REPORT_ROW_LIMIT = 3000
 MIN_VALID_YEAR = 1950  # datas "zero" do Access (1899/1900) são tratadas como inválidas
 
 STATUS_NO_ANSWER, STATUS_CANCELED, STATUS_DONE, STATUS_UNKNOWN = 'sem_resposta', 'cancelada', 'realizada', 'desconhecido'
@@ -72,8 +73,9 @@ SURGERY_ALIASES = {
 }
 SURGERY_REQUIRED = ('prontuario', 'nome', 'especialidade', 'programada', 'status')
 
-PROCEDURE_CODE_ALIASES = ('codigo_sus', 'cod_sus', 'codigo', 'cod', 'co_procedimento', 'procedimento_cir', 'procedimento', 'id')
-PROCEDURE_NAME_ALIASES = ('nome_procedimento', 'no_procedimento', 'nome', 'descricao', 'procedimento')
+# tb_procedimentos_BC: colunas reais cod_proced e PROCEDIMENTO (as demais são reserva).
+PROCEDURE_CODE_ALIASES = ('cod_proced', 'codigo_sus', 'cod_sus', 'codigo', 'cod', 'co_procedimento')
+PROCEDURE_NAME_ALIASES = ('PROCEDIMENTO', 'nome_procedimento', 'no_procedimento', 'nome', 'descricao')
 
 # Nomes reais das colunas de tb_registro_bC (chave interna → coluna no Access).
 # Obs.: Mot_Cancelam é o grupo (MOTIVO) e Obs_Cancelam o motivo específico.
@@ -156,7 +158,15 @@ def _text(value) -> str:
 
 
 def _code_key(value) -> str:
-    return _column_key(_clean_id(value))
+    """Chave de comparação de códigos de procedimento.
+
+    Códigos numéricos comparam só os dígitos, sem zeros à esquerda: a mesma coluna
+    pode ser texto em uma tabela ("0408060190") e número na outra (408060190).
+    """
+    text = _clean_id(value)
+    if re.fullmatch(r'[\d\s.\-/]+', text) and any(ch.isdigit() for ch in text):
+        return re.sub(r'\D', '', text).lstrip('0') or '0'
+    return _column_key(text)
 
 
 @dataclass(frozen=True)
@@ -205,6 +215,7 @@ class SurgerySnapshot:
     covered_from: date | None = None  # primeira data programada carregada
     undated_since: date | None = None  # sem data: só cadastros a partir daqui
     origin: str = 'rede'  # 'rede' ou 'cópia local'
+    version: int = 0  # muda a cada nova montagem; a tela usa para avisar que há dados novos
 
 
 def link_suspensions(rows: list[SurgeryRow], suspensions: list[dict] | None) -> list[SurgeryRow]:
@@ -356,6 +367,51 @@ def filter_list(rows, status: str = '', query: str = '') -> list[SurgeryRow]:
     return result
 
 
+# ------------------------------------------------------------------ relatórios
+
+def _tally(rows, key_of, label_of) -> list[dict]:
+    groups: dict[str, dict] = {}
+    for row in rows:
+        group = groups.setdefault(key_of(row), {'label': label_of(row), 'rows': []})
+        group['rows'].append(row)
+    result = [{'label': g['label'], 'counts': count_by_status(g['rows']), 'sample': g['rows'][0]}
+              for g in groups.values()]
+    result.sort(key=lambda g: (-g['counts']['total'], normalize_text(g['label'])))
+    return result
+
+
+def synthetic_report(rows) -> dict[str, Any]:
+    """Totais agregados, sem identificação de pacientes."""
+    rows = list(rows)
+    return {
+        'counts': count_by_status(rows),
+        'by_doctor': _tally(rows, lambda r: normalize_text(r.medico),
+                            lambda r: r.medico or 'Médico não informado'),
+        'by_procedure': _tally(
+            rows, lambda r: _code_key(r.procedimento_codigo),
+            lambda r: r.procedimento_nome or ('Procedimento não localizado' if r.procedimento_codigo
+                                              else 'Procedimento não informado')),
+        'reasons': suspension_summary(rows),
+    }
+
+
+def detailed_report(rows, limit: int | None = None) -> dict[str, Any]:
+    """Cirurgias agrupadas por data programada; ``rows`` já ordenadas por ``rows_in_period``."""
+    limit = REPORT_ROW_LIMIT if limit is None else limit
+    rows = list(rows)
+    by_day: dict[date, list[SurgeryRow]] = defaultdict(list)
+    for row in rows:
+        by_day[row.programada].append(row)
+    days, shown = [], 0
+    for day in sorted(by_day):
+        if shown >= limit:
+            break
+        visible = by_day[day][:limit - shown]
+        shown += len(visible)
+        days.append({'date': day, 'rows': visible, 'counts': count_by_status(by_day[day])})
+    return {'days': days, 'counts': count_by_status(rows), 'total': len(rows), 'shown': shown}
+
+
 # ------------------------------------------------------------------ carregador
 
 def add_months(day: date, months: int) -> date:
@@ -391,12 +447,15 @@ class AccessSurgeryService:
     """
 
     def __init__(self, patient_service=None, clock=time.monotonic, background: bool = True,
-                 copy_manager=None, history_months: int | None = None):
+                 copy_manager=None, history_months: int | None = None,
+                 refresh_minutes: float | None = None):
         self._patients = patient_service or access_patient_service
         self.clock = clock
         self.background = background
         self._copy_manager = copy_manager
         self._history_months = history_months
+        self._refresh_minutes = refresh_minutes
+        self._version = 0  # não reinicia com a configuração
         self._lock = threading.RLock()
         self._reset_state()
 
@@ -404,7 +463,7 @@ class AccessSurgeryService:
 
     def _reset_state(self) -> None:
         self._generation = getattr(self, '_generation', 0) + 1
-        self._proc_cache = {}
+        self._proc_cache: tuple[dict[str, str], float] | None = None
         self._signature = None
         self._status = 'idle'
         self._phase = ''
@@ -441,6 +500,22 @@ class AccessSurgeryService:
         except ValueError:
             return DEFAULT_HISTORY_MONTHS
 
+    def _refresh_after(self) -> float:
+        minutes = self._refresh_minutes
+        if minutes is None:
+            try:
+                minutes = float(os.environ.get('SURGERY_REFRESH_MINUTES', DEFAULT_REFRESH_MINUTES))
+            except ValueError:
+                minutes = DEFAULT_REFRESH_MINUTES
+        return max(1.0, minutes) * 60
+
+    def _cooling(self, now: float) -> bool:
+        """Após erro: espera curta sem dados; com dados na tela, espera o intervalo normal."""
+        if self._status != 'error':
+            return False
+        wait = ERROR_COOLDOWN if self._snapshot is None else self._refresh_after()
+        return now - self._error_at < wait
+
     def _check_signature(self, config: AccessConfig) -> None:
         if self._signature != config.signature:
             self._reset_state()
@@ -472,12 +547,12 @@ class AccessSurgeryService:
                     'ACCESS_TIMEOUT', 'A leitura do banco do CPAM demorou demais e foi interrompida.',
                     'Verifique a rede e o tamanho do banco; use "Tentar novamente".', 504))
             if self._status != 'loading':
-                cooling = self._status == 'error' and now - self._error_at < ERROR_COOLDOWN
+                cooling = self._cooling(now)
                 if self._snapshot is None and not cooling:
                     self._start_full(config, today or date.today(), 'Carga inicial')
                 elif (self._snapshot is not None and self._loaded_at is not None
-                      and now - self._loaded_at > STALE_AFTER_SECONDS and not cooling):
-                    self._start_full(config, today or date.today(), 'Atualização')
+                      and now - self._loaded_at > self._refresh_after() and not cooling):
+                    self._start_full(config, today or date.today(), 'Atualização', keep_older=True)
             return self._view()
 
     def refresh(self, config: AccessConfig, today: date | None = None) -> ViewState:
@@ -485,16 +560,22 @@ class AccessSurgeryService:
         with self._lock:
             self._check_signature(config)
             if self._status != 'loading':
+                self._proc_cache = None  # pedido do usuário relê também os nomes de procedimentos
                 self._start_full(config, today or date.today(), 'Atualização manual', force_copy=True)
             return self._view()
 
-    def ensure_range(self, config: AccessConfig, start: date) -> ViewState:
-        """Garante que ``start`` esteja carregado; busca períodos anteriores em segundo plano."""
+    def ensure_range(self, config: AccessConfig, start: date, force: bool = False) -> ViewState:
+        """Garante que ``start`` esteja carregado; busca períodos anteriores em segundo plano.
+
+        Depois de uma falha, só tenta de novo passados ``ERROR_COOLDOWN`` segundos
+        (ou com ``force``, a pedido do usuário).
+        """
         with self._lock:
             self._check_signature(config)
             covered = self._covered_from
+            failed_now = self._status == 'error' and self.clock() - self._error_at < ERROR_COOLDOWN
             if (self._status != 'loading' and self._snapshot is not None and covered is not None
-                    and start < covered):
+                    and start < covered and (force or not failed_now)):
                 new_from = add_months(start, -(RANGE_CHUNK_MONTHS - 1))
                 self._start_range(config, new_from, covered)
             return self._view()
@@ -511,16 +592,17 @@ class AccessSurgeryService:
         self._error = None
         return self._generation
 
-    def _start_full(self, config: AccessConfig, today: date, reason: str, force_copy: bool = False) -> None:
+    def _start_full(self, config: AccessConfig, today: date, reason: str, force_copy: bool = False,
+                    keep_older: bool = False) -> None:
         generation = self._begin(reason, 'Preparando')
         self._loading_range = False
         window_start = add_months(today, -self._history())
-        self._spawn(lambda: self._run_job(config, generation, window_start, None, True, force_copy))
+        self._spawn(lambda: self._run_job(config, generation, window_start, None, True, force_copy, keep_older))
 
     def _start_range(self, config: AccessConfig, start: date, end: date) -> None:
         generation = self._begin('Período anterior', 'Preparando')
         self._loading_range = True
-        self._spawn(lambda: self._run_job(config, generation, start, end, False, False))
+        self._spawn(lambda: self._run_job(config, generation, start, end, False, False, False))
 
     def _spawn(self, target) -> None:
         if not self.background:
@@ -536,7 +618,7 @@ class AccessSurgeryService:
 
     # -- execução da carga (thread própria) -----------------------------------
 
-    def _run_job(self, config, generation, start, end, full: bool, force_copy: bool) -> None:
+    def _run_job(self, config, generation, start, end, full: bool, force_copy: bool, keep_older: bool) -> None:
         began = self.clock()
         try:
             result = self._read_range(config, generation, start, end, full, force_copy, began)
@@ -559,8 +641,17 @@ class AccessSurgeryService:
                 return  # resultado descartado (config mudou ou carga travada anterior)
             raw_rows, registry, registry_ok, warnings, origin, undated_since = result
             if full:
-                self._base_rows, self._registry = list(raw_rows), (registry if registry_ok else None)
-                self._covered_from, self._undated_since = start, undated_since
+                base, linked = list(raw_rows), (registry if registry_ok else None)
+                covered = start
+                # Atualização automática: mantém períodos antigos que o usuário já carregou,
+                # para a tela não voltar a "carregando" enquanto ele os consulta.
+                if keep_older and self._covered_from is not None and self._covered_from < start:
+                    base = [r for r in self._base_rows if r.programada and r.programada < start] + base
+                    if linked is not None and self._registry is not None:
+                        linked = [i for i in self._registry if i['data'] and i['data'] < start] + linked
+                    covered = self._covered_from
+                self._base_rows, self._registry = base, linked
+                self._covered_from, self._undated_since = covered, undated_since
             else:
                 self._base_rows = list(raw_rows) + self._base_rows
                 if registry_ok and self._registry is not None:
@@ -588,8 +679,10 @@ class AccessSurgeryService:
     def _assemble(self) -> None:
         rows = link_suspensions(list(self._base_rows), self._registry)
         self._synced_at = datetime.now()
+        self._version += 1
         self._snapshot = SurgerySnapshot(
-            tuple(rows), self._warnings, self._synced_at, self._covered_from, self._undated_since, self._origin)
+            tuple(rows), self._warnings, self._synced_at, self._covered_from, self._undated_since,
+            self._origin, self._version)
 
     def _deadline(self, began: float) -> None:
         if self.clock() - began > MAX_JOB_SECONDS:
@@ -741,11 +834,11 @@ class AccessSurgeryService:
         lap('registro_bloco', len(registry))
         self._deadline(began)
 
-        # 3) nomes dos procedimentos (só os códigos usados)
+        # 3) nomes dos procedimentos (tabela de referência, guardada por 24 h)
         self._set_phase(generation, 'Buscando nomes dos procedimentos')
         stage = self.clock()
         ortho = [raw for raw in raw_rows if is_orthopedics(raw.get('especialidade'))]
-        names_by_code = self._read_procedures(connection, ortho, warnings)
+        names_by_code = self._read_procedures(connection, warnings) if ortho else {}
         lap('procedimentos', len(names_by_code))
 
         rows = []
@@ -810,25 +903,16 @@ class AccessSurgeryService:
             })
         return result, True
 
-    def _read_procedures(self, connection, raw_rows: list[dict], warnings: list[str]) -> dict[str, str]:
-        """Código → nome, consultando só os códigos usados (e guardando por 24 h)."""
+    def _read_procedures(self, connection, warnings: list[str]) -> dict[str, str]:
+        """Código normalizado → nome. Lê só as duas colunas da tabela de referência.
+
+        A comparação é feita em memória para não depender do tipo das colunas
+        (texto x número) nem de zeros à esquerda.
+        """
         now = self.clock()
-        wanted: dict[str, object] = {}
-        for raw in raw_rows:
-            value = raw.get('procedimento')
-            key = _code_key(value)
-            if key and value is not None and key not in wanted:
-                wanted[key] = value
-        result: dict[str, str] = {}
-        pending: dict[str, object] = {}
-        for key, value in wanted.items():
-            cached = self._proc_cache.get(key)
-            if cached and now - cached[1] < PROCEDURE_TTL:
-                result[key] = cached[0]
-            else:
-                pending[key] = value
-        if not pending:
-            return result
+        cached = self._proc_cache
+        if cached is not None and now - cached[1] < PROCEDURE_TTL:
+            return cached[0]
         try:
             names = self._describe(connection, PROCEDURES_TABLE)
             by_key = {_column_key(n): n for n in names}
@@ -836,23 +920,23 @@ class AccessSurgeryService:
             name_col = next((by_key[_column_key(a)] for a in PROCEDURE_NAME_ALIASES
                              if _column_key(a) in by_key and by_key[_column_key(a)] != code_col), None)
             if not code_col or not name_col:
-                warnings.append('Nomes de procedimentos indisponíveis: colunas de código/nome não identificadas em tb_procedimentos_BC.')
-                return result
-            quote = self._patients._quote
-            keys, values = list(pending), list(pending.values())
-            for offset in range(0, len(values), IN_BATCH):
-                chunk = values[offset:offset + IN_BATCH]
-                marks = ', '.join('?' for _ in chunk)
-                data, _ = self._query(connection, PROCEDURES_TABLE, {'codigo': code_col, 'nome': name_col},
-                                      f'{quote(code_col)} IN ({marks})', tuple(chunk), cap=len(chunk) * 4)
-                for item in data:
-                    if item['codigo'] is not None:
-                        result[_code_key(item['codigo'])] = _text(item['nome'])
-            for key in keys:
-                self._proc_cache[key] = (result.get(key, ''), now)
+                warnings.append('Nomes de procedimentos indisponíveis: colunas cod_proced/PROCEDIMENTO '
+                                'não identificadas em tb_procedimentos_BC.')
+                return {}
+            data, truncated = self._query(connection, PROCEDURES_TABLE,
+                                          {'codigo': code_col, 'nome': name_col}, cap=PROCEDURE_CAP)
         except Exception as exc:
             self._patients._log_odbc_failure('procedimentos_cirurgias', exc)
             warnings.append('Nomes de procedimentos indisponíveis: não foi possível ler tb_procedimentos_BC.')
+            return {}
+        if truncated:
+            warnings.append('A tabela de procedimentos é maior que o limite de leitura; alguns nomes podem faltar.')
+        result: dict[str, str] = {}
+        for item in data:
+            key, name = _code_key(item['codigo']), _text(item['nome'])
+            if key and name:
+                result.setdefault(key, name)
+        self._proc_cache = (result, now)
         return result
 
 

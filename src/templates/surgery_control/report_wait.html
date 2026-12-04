@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  {% if loading %}<meta http-equiv="refresh" content="5; url={{ reload_url }}">{% endif %}
+  <title>Preparando relatório de cirurgias</title>
+  <link href="{{ url_for('static', filename='vendor/bootstrap/bootstrap.min.css') }}" rel="stylesheet">
+  {{ vite_css('surgery-control') }}
+</head>
+<body class="sc-report-body">
+<main class="sc-report">
+  {% if loading %}
+  <div class="sc-loading-panel" role="status">
+    <span class="sc-spinner" aria-hidden="true"></span>
+    <div>
+      <h1 class="h5">Carregando os dados do período do relatório</h1>
+      <p class="mb-1">{{ phase or 'Preparando' }}{% if elapsed %} · {{ elapsed }} s{% endif %}</p>
+      <p class="sc-meta mb-0">Esta página se atualiza sozinha e mostra o relatório quando a leitura terminar.</p>
+    </div>
+  </div>
+  {% else %}
+  <div class="alert alert-danger" role="alert"><strong>{{ error.message if error else 'Não foi possível carregar o período do relatório.' }}</strong> {{ error.hint if error else 'Tente novamente.' }}</div>
+  <a class="btn btn-primary" href="{{ retry_url }}">Tentar novamente</a>
+  {% endif %}
+  <p class="mt-3"><a href="{{ back_url }}">Voltar ao controle de cirurgias</a></p>
+</main>
+</body>
+</html>

@@ -1,0 +1,13 @@
+{# Indicador de atualização: só este bloco é consultado; o restante da tela não muda sozinho. #}
+<div id="scSync"{% if sync_state == 'loading' %} hx-get="{{ sync_url }}" hx-trigger="every {{ sync_seconds }}s" hx-target="this" hx-swap="outerHTML"{% endif %}>
+  {% if sync_state == 'loading' %}
+  <div class="alert alert-info" role="status">{{ icon('refresh-cw', extra_class='me-2') }}Atualizando em segundo plano ({{ sync_phase or 'preparando' }}). Os dados abaixo são da última leitura.</div>
+  {% elif sync_state == 'new' %}
+  <div class="alert alert-success sc-sync-new" role="status">
+    <span>{{ icon('info', extra_class='me-2') }}Há dados novos do banco do CPAM.</span>
+    <a class="btn btn-sm btn-success" href="{{ self_url }}" hx-get="{{ self_url }}" hx-target="#scApp" hx-swap="outerHTML">Mostrar</a>
+  </div>
+  {% elif sync_state == 'error' %}
+  <div class="alert alert-warning" role="status">{{ icon('info', extra_class='me-2') }}Não foi possível atualizar: {{ sync_error.message }} {{ sync_error.hint }} Exibindo a última leitura.</div>
+  {% endif %}
+</div>

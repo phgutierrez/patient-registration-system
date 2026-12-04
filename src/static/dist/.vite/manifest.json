@@ -105,7 +105,7 @@
     ]
   },
   "frontend/entries/surgery-control.js": {
-    "file": "js/surgery-control-DuWWOwwk.js",
+    "file": "js/surgery-control-B94W_QTN.js",
     "name": "surgery-control",
     "src": "frontend/entries/surgery-control.js",
     "isEntry": true,
@@ -113,7 +113,7 @@
       "_htmx-setup-Cne41TUS.js"
     ],
     "css": [
-      "assets/surgery-control-V-K8cNfM.css",
+      "assets/surgery-control-DwJ46vbI.css",
       "assets/pending-B-fQVWAE.css"
     ]
   },

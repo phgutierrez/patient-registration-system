@@ -21,7 +21,7 @@ from src.services.access_patient_service import (
 
 SURGERY_COLUMNS = ['prontuario', 'nome do paciente', 'dt_atend_cons', 'nome_medico_cons', 'especialidade_cons',
                    'procedimento_cir', 'dt_prov_CIR', 'orientacao_ss', 'CIRURGIA_agendada']
-PROCEDURE_COLUMNS = ['codigo', 'nome']
+PROCEDURE_COLUMNS = ['cod_proced', 'PROCEDIMENTO']
 SUSPENSION_COLUMNS = ['Nome_Paciente', 'Especialidade', 'Data_da_Cirurgia', 'Mot_Cancelam', 'Obs_Cancelam', 'Situaçao']
 TODAY = date(2026, 11, 24)
 WINDOW_START = datetime(2025, 11, 1)  # 12 meses antes do mês de TODAY
@@ -307,8 +307,34 @@ class ServiceReadTests(unittest.TestCase):
         self.assertEqual(['Cris'], [r.paciente for r in svc.filter_list(rows, '', 'CRIS')])
 
 
+class ReportBuilderTests(unittest.TestCase):
+    @staticmethod
+    def row(n, day, status, doctor='DR. A', code='0408050012', name='Artrodese'):
+        return svc.SurgeryRow(str(n), f'P{n}', None, doctor, 'Ortopedia', code, name, day, '', status, '')
+
+    def test_synthetic_groups_by_doctor_and_procedure(self):
+        day = date(2026, 11, 20)
+        data = svc.synthetic_report([
+            self.row(1, day, 'realizada'), self.row(2, day, 'cancelada', doctor='dr. a'),
+            self.row(3, day, 'sem_resposta', doctor='DR. B', code='408050012'),
+            self.row(4, day, 'sem_resposta', doctor='', code='', name=''),
+        ])
+        self.assertEqual(4, data['counts']['total'])
+        self.assertEqual([2, 1, 1], [g['counts']['total'] for g in data['by_doctor']])
+        self.assertEqual([('Artrodese', 3), ('Procedimento não informado', 1)],
+                         [(g['label'], g['counts']['total']) for g in data['by_procedure']])
+        self.assertEqual(1, data['reasons']['missing'])
+
+    def test_detailed_groups_by_day_and_reports_truncation(self):
+        rows = [self.row(i, date(2026, 11, 20 + i // 2), 'realizada') for i in range(5)]
+        data = svc.detailed_report(rows, limit=3)
+        self.assertEqual((5, 3), (data['total'], data['shown']))
+        self.assertEqual([2, 1], [len(g['rows']) for g in data['days']])
+        self.assertEqual([2, 2], [g['counts']['total'] for g in data['days']])
+
+
 class QueryShapeTests(unittest.TestCase):
-    """As consultas devem ser filtradas e parametrizadas, nunca leituras de tabela inteira."""
+    """Dados clínicos só com filtro e parâmetros; a tabela de referência é lida em duas colunas."""
 
     def test_every_data_query_is_filtered_and_parameterized(self):
         day = datetime(2026, 11, 20)
@@ -318,6 +344,7 @@ class QueryShapeTests(unittest.TestCase):
         self.assertEqual(4, len(queries))  # cirurgias, sem data, registro do bloco, procedimentos
         for sql, _params in queries:
             self.assertTrue(sql.startswith('SELECT '))
+        for sql, _params in queries[:3]:
             self.assertIn(' WHERE ', sql)
         surgeries, undated, registry, procedures = queries
         self.assertIn("InStr(1, [especialidade_cons], 'ortop', 1) > 0", surgeries[0])
@@ -329,19 +356,40 @@ class QueryShapeTests(unittest.TestCase):
         self.assertIn('[Data_da_Cirurgia] >= ?', registry[0])
         self.assertIn("InStr(1, [Especialidade], 'ortop', 1) > 0", registry[0])
         self.assertEqual((WINDOW_START,), registry[1])
-        self.assertIn('[codigo] IN (?)', procedures[0])
-        self.assertEqual(('0408050012',), procedures[1])
+        self.assertEqual('SELECT [cod_proced], [PROCEDIMENTO] FROM [tb_procedimentos_BC]', procedures[0])
 
-    def test_procedures_use_in_batches_and_are_cached(self):
-        rows = [surgery(i, f'P{i}', datetime(2026, 11, 20), None, proc=f'{i:010d}') for i in range(150)]
-        tables = make_tables(rows, procedures=[(f'{i:010d}', f'Proc {i}') for i in range(150)])
-        state, connection, service = run_view(tables)
-        in_queries = [(sql, params) for sql, params in connection.data_queries() if ' IN (' in sql]
-        self.assertEqual([100, 50], [len(params) for _, params in in_queries])
-        self.assertEqual('Proc 7', {r.prontuario: r for r in state.snapshot.rows}['7'].procedimento_nome)
-        with patch_pyodbc(connection):  # nova leitura: nomes vêm do cache de 24 h
-            service.refresh(CONFIG, TODAY)
-        self.assertEqual(2, len([1 for sql, _ in connection.data_queries() if ' IN (' in sql]))
+    def test_procedure_table_is_read_once_and_cached_for_24h(self):
+        now = [0.0]
+        connection = FakeConnection(make_tables([surgery(1, 'Ana', datetime(2026, 11, 20), None)]))
+        service = new_service(clock=lambda: now[0])
+        reads = lambda: len([1 for sql, _ in connection.data_queries() if 'tb_procedimentos_BC' in sql])
+        with patch_pyodbc(connection):
+            service.get_view(CONFIG, TODAY)
+            now[0] += 3600
+            service.get_view(CONFIG, TODAY)  # releitura automática: nomes vêm do cache
+            self.assertEqual(1, reads())
+            now[0] += svc.PROCEDURE_TTL
+            service.get_view(CONFIG, TODAY)
+            self.assertEqual(2, reads())
+            service.refresh(CONFIG, TODAY)  # pedido do usuário relê
+            self.assertEqual(3, reads())
+
+    def test_procedure_codes_match_across_types_and_formats(self):
+        codes = ['0408060190', '408060018', '04.08.05.001-2', 408060352.0, '0000000000']
+        rows = [surgery(i, f'P{i}', datetime(2026, 11, 20), None, proc=code) for i, code in enumerate(codes)]
+        procedures = [(408060190, 'Retirada de fio'), ('0408060018', 'Alongamento'),
+                      ('0408050012', 'Artrodese'), ('0408060352', 'Tenotomia')]
+        snapshot, _ = load_with(make_tables(rows, procedures=procedures))
+        names = {r.prontuario: r.procedimento_nome for r in snapshot.rows}
+        self.assertEqual({'0': 'Retirada de fio', '1': 'Alongamento', '2': 'Artrodese', '3': 'Tenotomia', '4': ''}, names)
+        self.assertEqual('0408060190', {r.prontuario: r for r in snapshot.rows}['0'].procedimento_codigo)
+
+    def test_procedure_columns_missing_adds_warning(self):
+        tables = make_tables([surgery(1, 'Ana', datetime(2026, 11, 20), None)])
+        tables['tb_procedimentos_BC'] = (['x', 'y'], [])
+        snapshot, _ = load_with(tables)
+        self.assertEqual(1, len(snapshot.rows))
+        self.assertTrue(any('cod_proced' in w for w in snapshot.warnings))
 
     def test_row_cap_adds_warning(self):
         rows = [surgery(i, f'P{i}', datetime(2026, 11, 20), None) for i in range(30)]
@@ -396,10 +444,10 @@ class LoaderBehaviourTests(unittest.TestCase):
         with patch_pyodbc(connection):
             service.get_view(CONFIG, TODAY)
             loads = len([1 for sql, _ in connection.executed if 'Ocorrencias_SS] WHERE 1=0' in sql])
-            now[0] += 100
+            now[0] += 14 * 60
             service.get_view(CONFIG, TODAY)  # ainda fresco
             self.assertEqual(loads, len([1 for sql, _ in connection.executed if 'Ocorrencias_SS] WHERE 1=0' in sql]))
-            now[0] += 250  # passou de 5 min
+            now[0] += 2 * 60  # passou de 15 min
             state = service.get_view(CONFIG, TODAY)
         self.assertEqual('ready', state.status)
         self.assertEqual(loads + 1, len([1 for sql, _ in connection.executed if 'Ocorrencias_SS] WHERE 1=0' in sql]))
@@ -425,6 +473,75 @@ class LoaderBehaviourTests(unittest.TestCase):
         now[0] += 40
         service.get_view(CONFIG, TODAY)
         self.assertEqual(3, len(calls))
+
+    def test_refresh_interval_comes_from_environment(self):
+        with patch.dict(os.environ, {'SURGERY_REFRESH_MINUTES': '45'}):
+            self.assertEqual(45 * 60, new_service()._refresh_after())
+        with patch.dict(os.environ, {'SURGERY_REFRESH_MINUTES': 'lixo'}):
+            self.assertEqual(15 * 60, new_service()._refresh_after())
+
+    def test_failed_refresh_with_data_does_not_retry_every_30_seconds(self):
+        now = [0.0]
+        fail = [False]
+        calls = []
+        connection = FakeConnection(make_tables([surgery(1, 'Ana', datetime(2026, 11, 20), None)]))
+
+        class Sometimes(AccessPatientService):
+            @contextmanager
+            def open_readonly(self, config, query_timeout=120):
+                calls.append(1)
+                if fail[0]:
+                    raise AccessLookupError('ACCESS_QUERY_FAILED', 'Falhou.', 'Tente de novo.', 502)
+                yield connection
+
+        service = new_service(Sometimes(), clock=lambda: now[0])
+        first = service.get_view(CONFIG, TODAY).snapshot
+        fail[0] = True
+        now[0] += 16 * 60
+        state = service.get_view(CONFIG, TODAY)
+        self.assertEqual('Falhou.', state.error['message'])
+        now[0] += 5 * 60
+        self.assertEqual(first.version, service.get_view(CONFIG, TODAY).snapshot.version)
+        self.assertEqual(2, len(calls))
+        now[0] += 11 * 60
+        service.get_view(CONFIG, TODAY)
+        self.assertEqual(3, len(calls))
+
+    def test_failed_older_period_waits_before_retrying_unless_forced(self):
+        now = [0.0]
+        service = new_service(clock=lambda: now[0])
+        connection = FakeConnection(make_tables([surgery(1, 'Ana', datetime(2026, 11, 20), None)]))
+        with patch_pyodbc(connection):
+            service.get_view(CONFIG, TODAY)
+            connection.failing.add('Ocorrencias_SS')
+            self.assertIsNotNone(service.ensure_range(CONFIG, date(2024, 1, 1)).error)
+            before = len(connection.executed)
+            service.ensure_range(CONFIG, date(2024, 1, 1))
+            self.assertEqual(before, len(connection.executed))
+            service.ensure_range(CONFIG, date(2024, 1, 1), force=True)
+            self.assertGreater(len(connection.executed), before)
+
+    def test_automatic_refresh_keeps_older_periods_already_loaded(self):
+        now = [0.0]
+
+        def only_in_range(table, columns, row, params):
+            if table != 'Ocorrencias_SS' or not params or not isinstance(params[0], datetime):
+                return True
+            value = row[columns.index('dt_prov_CIR')]
+            return value is None or (params[0] <= value and (len(params) < 2 or value < params[1]))
+
+        connection = FakeConnection(make_tables([surgery(1, 'Antiga', datetime(2025, 2, 10), None),
+                                                 surgery(2, 'Recente', datetime(2026, 11, 20), None)]),
+                                    row_filter=only_in_range)
+        service = new_service(clock=lambda: now[0])
+        with patch_pyodbc(connection):
+            service.get_view(CONFIG, TODAY)
+            older = service.ensure_range(CONFIG, date(2025, 2, 1)).snapshot
+            now[0] += 16 * 60
+            fresh = service.get_view(CONFIG, TODAY).snapshot
+            self.assertGreater(fresh.version, older.version)
+            self.assertEqual(['Antiga', 'Recente'], sorted(r.paciente for r in fresh.rows))
+            self.assertTrue(service.is_covered(date(2025, 2, 1)))
 
     def test_stuck_load_is_discarded(self):
         now = [0.0]
@@ -637,7 +754,8 @@ class LocalCopyManagerTests(unittest.TestCase):
 
 
 class SurgeryControlRoutesTests(unittest.TestCase):
-    PATHS = ('/controle-cirurgias/', '/controle-cirurgias/dia/2026-11-24')
+    PATHS = ('/controle-cirurgias/', '/controle-cirurgias/dia/2026-11-24', '/controle-cirurgias/estado',
+             '/controle-cirurgias/relatorio', '/controle-cirurgias/relatorio?tipo=detalhado')
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -754,8 +872,8 @@ class SurgeryControlRoutesTests(unittest.TestCase):
             html = self.get('/controle-cirurgias/?date=2026-11-24')
         self.assertIn('Carregando as cirurgias do banco do CPAM', html)
         self.assertIn('Lendo cirurgias', html)
-        self.assertIn('hx-trigger="every 2s"', html)
-        self.assertIn('hx-get="/controle-cirurgias/?view=month&amp;date=2026-11-24"', html)
+        self.assertIn('hx-trigger="every 3s"', html)
+        self.assertIn('hx-get="/controle-cirurgias/estado?modo=aguardando&amp;view=month&amp;date=2026-11-24"', html)
         mocks.ensure.assert_not_called()
         partial = self.get('/controle-cirurgias/?date=2026-11-24', headers={'HX-Request': 'true'})
         self.assertNotIn('<!DOCTYPE', partial)
@@ -771,14 +889,62 @@ class SurgeryControlRoutesTests(unittest.TestCase):
             self.assertIn(text, html)
         self.assertNotIn('hx-trigger="every', html)
 
-    def test_background_refresh_keeps_showing_old_data_and_polls(self):
+    def test_background_refresh_never_replaces_the_page_by_itself(self):
         self.login(self.admin_id)
         view = svc.ViewState('loading', self.snapshot(), 'Lendo cirurgias', 3.0, 'Atualização', refreshing=True, age=400.0)
         with self.state(view):
             html = self.get('/controle-cirurgias/?date=2026-11-24')
         self.assertIn('Atualizando em segundo plano', html)
         self.assertIn('Paciente Teste', html)
-        self.assertIn('hx-trigger="every 2s"', html)
+        self.assertEqual(1, html.count('hx-trigger="every'))
+        self.assertRegex(html, r'<div id="scSync" hx-get="/controle-cirurgias/estado\?v=0[^"]*" hx-trigger="every 5s" hx-target="this"')
+        self.assertRegex(html, r'<div id="scApp" class="[^"]*" data-hx-error-region>')
+
+    def test_status_fragment_offers_new_data_without_swapping(self):
+        self.login(self.admin_id)
+        url, htmx = '/controle-cirurgias/estado?v=0&date=2026-11-24', {'HX-Request': 'true'}
+        loading = svc.ViewState('loading', self.snapshot(), 'Lendo cirurgias', 3.0, 'Atualização')
+        with self.state(loading):
+            response = self.client.get(url, headers=htmx)
+        html = response.get_data(as_text=True)
+        self.assertIn('hx-trigger="every 5s"', html)
+        self.assertNotIn('scApp"', html.replace('hx-target="#scApp"', ''))
+        self.assertNotIn('Paciente Teste', html)
+        self.assertNotIn('HX-Retarget', response.headers)
+        with self.state(self.ready()):
+            done = self.get('/controle-cirurgias/estado?v=7&date=2026-11-24', headers=htmx)
+            unchanged = self.get(url, headers=htmx)
+            direct = self.client.get(url)
+        self.assertIn('Há dados novos', done)
+        self.assertIn('Mostrar', done)
+        self.assertNotIn('hx-trigger', done)
+        self.assertNotIn('Há dados novos', unchanged)
+        self.assertNotIn('hx-trigger', unchanged)
+        self.assertEqual(302, direct.status_code)
+
+    def test_waiting_screen_updates_progress_then_swaps_once(self):
+        self.login(self.admin_id)
+        url, htmx = '/controle-cirurgias/estado?modo=aguardando&date=2026-11-24', {'HX-Request': 'true'}
+        with self.state(svc.ViewState('loading', None, 'Lendo cirurgias', 20.0, 'Carga inicial')):
+            progress = self.client.get(url, headers=htmx)
+        self.assertIn('id="scLoading"', progress.get_data(as_text=True))
+        self.assertNotIn('HX-Retarget', progress.headers)
+        with self.state(self.ready()):
+            done = self.client.get(url, headers=htmx)
+        self.assertEqual('#scApp', done.headers['HX-Retarget'])
+        self.assertEqual('outerHTML', done.headers['HX-Reswap'])
+        self.assertIn('Paciente Teste', done.get_data(as_text=True))
+        self.assertNotIn('hx-trigger="every', done.get_data(as_text=True))
+
+    def test_failed_older_period_shows_error_and_retry(self):
+        self.login(self.admin_id)
+        failed = self.ready(error={'message': 'Falhou.', 'hint': 'Tente de novo.', 'code': 'X'})
+        with self.state(failed, covered=False) as mocks:
+            html = self.get('/controle-cirurgias/?date=2024-03-10')
+            self.get('/controle-cirurgias/?date=2024-03-10&retry=1')
+        self.assertIn('Tentar carregar o período', html)
+        self.assertNotIn('hx-trigger="every', html)
+        self.assertTrue(mocks.ensure.call_args.kwargs['force'])
 
     def test_error_state_has_guidance_retry_and_does_not_leak(self):
         self.login(self.admin_id)
@@ -854,6 +1020,72 @@ class SurgeryControlRoutesTests(unittest.TestCase):
         with self.state(self.ready(rows=rows)):
             html = self.get('/controle-cirurgias/?date=2026-11-24')
         self.assertIn('Exibindo as primeiras 300 de 350 cirurgias', html)
+
+    def test_day_opens_in_a_modal_outside_the_swapped_region(self):
+        self.login(self.admin_id)
+        with self.state(self.ready()):
+            page = self.get('/controle-cirurgias/?date=2026-11-24')
+            partial = self.get('/controle-cirurgias/?date=2026-11-24', headers={'HX-Request': 'true'})
+            day = self.get('/controle-cirurgias/dia/2026-11-24', headers={'HX-Request': 'true'})
+        self.assertIn('id="scDayModal"', page)
+        self.assertNotIn('id="scDayModal"', partial)
+        self.assertIn('hx-target="#scDayModalBody"', partial)
+        self.assertNotIn('scDayPanel', page)
+        self.assertIn('bootstrap.bundle.min.js', page)
+        self.assertIn('Imprimir este dia', day)
+        self.assertIn('tipo=detalhado&amp;de=2026-11-24&amp;ate=2026-11-24', day)
+
+    # -- relatórios -------------------------------------------------------
+
+    def test_synthetic_report_has_totals_and_no_patient_identification(self):
+        self.login(self.admin_id)
+        with self.state(self.ready()):
+            html = self.get('/controle-cirurgias/relatorio?tipo=sintetico&de=2026-11-01&ate=2026-11-30&q=Paciente')
+        for text in ('Relatório sintético', '01/11/2026', '30/11/2026', 'DR. A', 'Artrodese', 'Clínico', '100.0%',
+                     'Por médico solicitante', 'Por procedimento', 'sem data programada', 'Aviso de teste', 'data-sc-print'):
+            self.assertIn(text, html)
+        for secret in ('Paciente', 'Status Estranho', 'Obs importante', 'Febre alta', '<td>77</td>'):
+            self.assertNotIn(secret, html.replace('totais sem identificação de pacientes', ''))
+
+    def test_detailed_report_lists_surgeries_and_reasons(self):
+        self.login(self.admin_id)
+        with self.state(self.ready()):
+            html = self.get('/controle-cirurgias/relatorio?tipo=detalhado&de=2026-11-01&ate=2026-11-30')
+            canceled = self.get('/controle-cirurgias/relatorio?tipo=detalhado&date=2026-11-24&status=cancelada')
+            empty = self.get('/controle-cirurgias/relatorio?tipo=detalhado&de=2026-01-01&ate=2026-01-31')
+        for text in ('Paciente Teste', 'Status Estranho', 'Artrodese', 'Obs importante', 'Febre alta',
+                     'Documento confidencial', 'Terça, 24/11/2026', 'Total geral: 2 cirurgia(s)', 'Admin'):
+            self.assertIn(text, html)
+        self.assertNotIn('Sem Data</td>', html)
+        self.assertIn('Total geral: 1 cirurgia(s)', canceled)
+        self.assertNotIn('Status Estranho', canceled)
+        self.assertIn('Nenhuma cirurgia encontrada no período', empty)
+
+    def test_report_dates_are_validated_and_limited(self):
+        self.login(self.admin_id)
+        with self.state(self.ready()):
+            inverted = self.get('/controle-cirurgias/relatorio?de=2026-11-30&ate=2026-11-01')
+            huge = self.get('/controle-cirurgias/relatorio?de=2020-01-01&ate=2026-11-01')
+            junk = self.client.get('/controle-cirurgias/relatorio?de=0001-01-01&ate=9999-12-31&tipo=x&date=2026-11-24')
+        self.assertIn('foram reordenadas', inverted)
+        self.assertIn('limitado a 24 meses', huge)
+        self.assertEqual(200, junk.status_code)
+        self.assertIn('01/11/2026', junk.get_data(as_text=True))
+
+    def test_report_waits_for_the_period_and_never_prints_partial_data(self):
+        self.login(self.admin_id)
+        loading = svc.ViewState('loading', self.snapshot(), 'Lendo cirurgias', 1.0, 'Período anterior', loading_range=True)
+        with self.state(loading, covered=False) as mocks:
+            html = self.get('/controle-cirurgias/relatorio?tipo=detalhado&de=2024-03-01&ate=2026-11-30')
+        self.assertIn('http-equiv="refresh"', html)
+        self.assertNotIn('Paciente Teste', html)
+        self.assertEqual(date(2024, 3, 1), mocks.ensure.call_args.args[1])
+        failed = svc.ViewState('error', error={'message': 'Falhou.', 'hint': 'Tente de novo.', 'code': 'X'})
+        with self.state(failed, covered=False):
+            html = self.get('/controle-cirurgias/relatorio')
+        self.assertIn('Falhou.', html)
+        self.assertIn('retry=1', html)
+        self.assertNotIn('http-equiv="refresh"', html)
 
     def test_day_detail_reads_only_memory(self):
         self.login(self.admin_id)

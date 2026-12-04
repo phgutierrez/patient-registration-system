@@ -40,7 +40,14 @@ Este sistema otimiza o fluxo de trabalho hospitalar para gerenciar pacientes ort
 - 🔒 **Seguro** - Proteção CSRF e autenticação de usuário
 - 💾 **Armazenamento Confiável** - SQLite local, outbox transacional, checkpoints e histórico restaurável
 
-### 🆕 Versão 3.0.1 (Novembro/2026)
+### 🆕 Versão 3.1.0 (Dezembro/2026)
+
+- 🖨️ **Relatórios de cirurgias** sintético (totais, sem identificação) e detalhado, para impressão ou PDF
+- 🪟 **Cirurgias do dia em janela (modal)** e fim do pisca: a tela só troca os dados quando você pede (releitura a cada 15 min, `SURGERY_REFRESH_MINUTES`)
+- 🏷️ Nomes dos procedimentos lidos de `tb_procedimentos_BC` (`cod_proced` / `PROCEDIMENTO`)
+- 📘 **Como atualizar:** [docs/ATUALIZACAO_V3.1.0.md](docs/ATUALIZACAO_V3.1.0.md) · [Notas de versão](RELEASE_NOTES_3.1.0.md)
+
+### Versão 3.0.1 (Novembro/2026)
 
 - 🛠️ **Controle de cirurgias não trava mais:** a tela abre na hora e lê o Access em segundo plano (conexão própria, consultas filtradas, 12 meses por padrão) com atualização automática e botão *Atualizar agora*
 - ⚡ **Cópia local do banco no modo rede** (`instance/access_cache`), configurável por `SURGERY_LOCAL_COPY*`

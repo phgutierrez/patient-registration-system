@@ -1,16 +1,18 @@
 {% from "surgery_control/_macros.html" import status_badge, procedure, suspension %}
-<section class="sc-day" aria-labelledby="scDayTitle" tabindex="-1">
-  <h2 id="scDayTitle" class="h5">{{ weekdays[day.weekday()] }}, {{ day.strftime('%d/%m/%Y') }}</h2>
-  {% if error %}
-  <div class="alert alert-danger" role="alert"><strong>{{ error.message }}</strong> {{ error.hint }}</div>
-  {% elif notice %}
+<section class="sc-day" aria-labelledby="scDayTitle">
+  <header class="sc-section-head">
+    <h3 id="scDayTitle" class="h6 mb-0">{{ weekdays[day.weekday()] }}, {{ day.strftime('%d/%m/%Y') }}{% if rows %} · {{ rows|length }} cirurgia{{ '' if rows|length == 1 else 's' }}{% endif %}</h3>
+    {% if rows %}<a class="btn btn-sm btn-outline-primary sc-btn-icon" target="_blank" rel="noopener"
+       href="{{ url_for('surgery_control.report', tipo='detalhado', de=day.isoformat(), ate=day.isoformat()) }}">{{ icon('printer') }}<span>Imprimir este dia</span></a>{% endif %}
+  </header>
+  {% if notice %}
   <p class="sc-empty-inline">{{ notice }}</p>
   {% elif rows %}
   <ul class="sc-day-list">
     {% for row in rows %}
     <li class="sc-day-item">
       <div class="sc-day-head"><strong>{{ row.paciente or 'Paciente sem nome' }}</strong> {{ status_badge(row) }}</div>
-      <div class="sc-meta">Prontuário {{ row.prontuario or '—' }}{% if row.medico %} · {{ row.medico }}{% endif %}</div>
+      <div class="sc-meta">Prontuário {{ row.prontuario or '—' }}{% if row.medico %} · {{ row.medico }}{% endif %}{% if row.cadastro %} · Cadastro {{ row.cadastro.strftime('%d/%m/%Y') }}{% endif %}</div>
       <div>{{ procedure(row) }}</div>
       {% if row.observacoes %}<div class="sc-obs">{{ row.observacoes }}</div>{% endif %}
       {{ suspension(row) }}

@@ -2,6 +2,7 @@
   "_comment": "Ícones Lucide usados no sistema (chave) e o nome Font Awesome que substituíram (referência histórica da migração v2.7). O sprite src/static/icons é gerado a partir das chaves por frontend/scripts/build-icons.mjs.",
   "icons": {
     "activity": "file-waveform",
+    "printer": "print",
     "arrow-left": "arrow-left",
     "arrow-left-right": "exchange-alt",
     "arrow-right": "arrow-right",
