@@ -235,6 +235,16 @@ class LegacySnapshotMigrationTests(AppTestCase):
                     surgery_request_id=internacao.id)))
 
 
+class FormsCacheLocationTests(AppTestCase):
+    def test_mapping_cache_is_written_with_the_local_data(self):
+        from src.services.forms_service import get_or_refresh_mapping, load_mapping_cache
+
+        with self.app.app_context():
+            mapping = get_or_refresh_mapping('sintetico')
+            self.assertTrue((self.root / 'instance' / 'forms_mapping.json').is_file())
+            self.assertEqual(mapping, load_mapping_cache())
+
+
 class SyncSequenceTests(AppTestCase):
     config_overrides = {'SYNC_ENABLED': True, 'SYNC_START_WORKER': False,
                         'SYNC_INTERVAL_SECONDS': 5}

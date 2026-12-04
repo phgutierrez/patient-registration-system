@@ -84,8 +84,10 @@ def get_forms_configuration() -> Tuple[str, str]:
     raise ValueError("Google Forms not configured and no defaults available")
 
 
-# Arquivo para cache do mapeamento de entry IDs
-MAPPING_CACHE_FILE = Path(__file__).parent.parent.parent / 'instance' / 'forms_mapping.json'
+def mapping_cache_file() -> Path:
+    """Cache dos entry IDs, junto aos dados locais e nunca dentro da distribuição."""
+    instance = current_app.config.get('INSTANCE_PATH') or current_app.instance_path
+    return Path(instance) / 'forms_mapping.json'
 
 
 def get_public_form_html(form_id: str, timeout: int = 10) -> str:
@@ -227,7 +229,8 @@ def save_mapping_cache(mapping: Dict[str, str]):
     Args:
         mapping: Dicionário com o mapeamento campo -> entry ID
     """
-    MAPPING_CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
+    cache_file = mapping_cache_file()
+    cache_file.parent.mkdir(parents=True, exist_ok=True)
     
     cache_data = {
         "mapping": mapping,
@@ -235,10 +238,10 @@ def save_mapping_cache(mapping: Dict[str, str]):
         "version": "1.0"
     }
     
-    with open(MAPPING_CACHE_FILE, 'w', encoding='utf-8') as f:
+    with open(cache_file, 'w', encoding='utf-8') as f:
         json.dump(cache_data, f, indent=2, ensure_ascii=False)
     
-    current_app.logger.info(f"Mapeamento salvo em {MAPPING_CACHE_FILE}")
+    current_app.logger.info(f"Mapeamento salvo em {cache_file}")
 
 
 def load_mapping_cache() -> Optional[Dict[str, str]]:
@@ -248,12 +251,13 @@ def load_mapping_cache() -> Optional[Dict[str, str]]:
     Returns:
         Dicionário com mapping ou None se não existir/inválido
     """
-    if not MAPPING_CACHE_FILE.exists():
+    cache_file = mapping_cache_file()
+    if not cache_file.exists():
         current_app.logger.info("Cache de mapeamento não encontrado")
         return None
     
     try:
-        with open(MAPPING_CACHE_FILE, 'r', encoding='utf-8') as f:
+        with open(cache_file, 'r', encoding='utf-8') as f:
             cache_data = json.load(f)
         
         mapping = cache_data.get("mapping")

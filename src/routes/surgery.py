@@ -696,9 +696,9 @@ def debug_forms_mapping():
 @require_admin
 def debug_forms_clear_cache():
     """Limpar cache de mapeamento do Forms"""
-    from pathlib import Path
-    
-    cache_file = Path(__file__).parent.parent.parent / 'instance' / 'forms_mapping.json'
+    from src.services.forms_service import mapping_cache_file
+
+    cache_file = mapping_cache_file()
     
     try:
         if cache_file.exists():
@@ -715,9 +715,10 @@ def debug_forms_clear_cache():
 @require_admin
 def debug_forms_html():
     """Salva o HTML completo do Forms para análise"""
-    from src.services.forms_service import get_public_form_html, get_forms_configuration
-    from pathlib import Path
-    
+    from src.services.forms_service import (
+        get_public_form_html, get_forms_configuration, mapping_cache_file,
+    )
+
     # ISSUE 1 FIX: Use new configuration resolution with defaults
     try:
         form_id, view_url = get_forms_configuration()
@@ -730,7 +731,7 @@ def debug_forms_html():
         html = get_public_form_html(form_id)
         
         # Salvar em arquivo
-        html_file = Path(__file__).parent.parent.parent / 'instance' / 'forms_debug.html'
+        html_file = mapping_cache_file().with_name('forms_debug.html')
         html_file.parent.mkdir(exist_ok=True)
         html_file.write_text(html, encoding='utf-8')
         
