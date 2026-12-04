@@ -276,8 +276,8 @@ def check_patient_exists():
             "query_time_ms": round(query_duration, 2)
         })
     except SQLAlchemyError as e:
-        # Logar o erro pode ser útil aqui
-        print(f"Erro no banco de dados ao verificar paciente: {e}")
+        # Só o tipo: a mensagem do banco pode levar dados do paciente para o log.
+        logger.error('Erro no banco de dados ao verificar paciente (%s)', type(e).__name__)
         return jsonify({"error": "Erro interno do servidor"}), 500
 
 
@@ -300,8 +300,8 @@ def delete_patient(id):
         flash(f'Paciente \"{patient.nome}\" excluído com sucesso!', 'success')
     except Exception as e:
         db.session.rollback()
-        # Log detalhado do erro
-        print(f"❌ Erro ao excluir paciente ID {id}: {type(e).__name__}: {str(e)}")
+        # Só o tipo: a mensagem do banco pode levar dados do paciente para o log.
+        logger.error('Erro ao excluir paciente ID %s (%s)', id, type(e).__name__)
         # Se for erro de FK ou integridade, ofereça dica ao usuário
         if "FOREIGN KEY constraint failed" in str(e).upper() or "UNIQUE constraint failed" in str(e).upper():
             flash(f'Não é possível excluir este paciente. Ele pode estar vinculado a outras solicitações de cirurgia.', 'warning')
