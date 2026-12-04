@@ -80,6 +80,30 @@ class Build32BitsConfigurationTests(unittest.TestCase):
             with self.assertRaisesRegex(FileNotFoundError, 'npm run build'):
                 build_exe_32bits.frontend_bundle_files(Path(empty), Path(empty))
 
+    def test_output_with_user_data_is_preserved(self):
+        import tempfile
+        for entry in ('.env', 'instance', 'logs', '_shared_data', 'prontuario.db'):
+            with self.subTest(entry=entry), tempfile.TemporaryDirectory() as root:
+                dist, fallback = Path(root) / 'dist', Path(root) / 'novo'
+                output = dist / build_exe_32bits.APP_NAME
+                output.mkdir(parents=True)
+                if entry in ('.env', 'prontuario.db'):
+                    (output / entry).write_text('dado', encoding='utf-8')
+                else:
+                    (output / entry).mkdir()
+                self.assertEqual(fallback, build_exe_32bits.prepare_output(dist, fallback))
+                self.assertTrue((output / entry).exists())
+
+    def test_clean_output_is_replaced_in_place(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as root:
+            dist, fallback = Path(root) / 'dist', Path(root) / 'novo'
+            output = dist / build_exe_32bits.APP_NAME
+            (output / '_internal').mkdir(parents=True)
+            (output / 'build_manifest.json').write_text('{}', encoding='utf-8')
+            self.assertEqual(dist, build_exe_32bits.prepare_output(dist, fallback))
+            self.assertFalse(output.exists())
+
 
 if __name__ == '__main__':
     unittest.main()

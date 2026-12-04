@@ -36,6 +36,13 @@ NETWORK_LAUNCHER_FILES = (
     (ROOT / 'docs' / 'ACESSO_REDE_COPIA_LOCAL.md', 'LEIA-ME_ACESSO_REDE.txt'),
 )
 
+# O programa grava estes itens ao lado do EXE quando é executado direto da saída.
+USER_DATA_ENTRIES = (
+    '.env', 'instance', 'logs', '_shared_data', 'protected_pdfs', 'backup',
+    'migration_backup',
+)
+USER_DATA_SUFFIXES = ('.db', '.sqlite', '.sqlite3', '.accdb', '.mdb')
+
 DATA_FILES = (
     (ROOT / 'src' / 'templates', 'src/templates'),
     (ROOT / 'src' / 'static' / 'css', 'src/static/css'),
@@ -344,22 +351,46 @@ def copy_network_launcher_files(app_dir: Path) -> None:
     for source, destination in NETWORK_LAUNCHER_FILES:
         shutil.copy2(source, app_dir / destination)
 
+def find_user_data(output: Path) -> list[str]:
+    """Itens na raiz da distribuição que podem conter dados de pacientes ou configuração."""
+    if not output.is_dir():
+        return []
+    return sorted(
+        child.name for child in output.iterdir()
+        if child.name.lower() in USER_DATA_ENTRIES
+        or (child.is_file() and child.suffix.lower() in USER_DATA_SUFFIXES)
+    )
+
+
+def prepare_output(dist_root: Path, fallback_root: Path) -> Path:
+    """Escolhe a pasta de saída sem apagar uma distribuição que contenha dados."""
+    output = dist_root / APP_NAME
+    if not output.exists():
+        return dist_root
+    user_data = find_user_data(output)
+    if user_data:
+        print(f'[AVISO] A distribuição anterior contém dados e NÃO será apagada: {output}')
+        print(f'[AVISO] Itens preservados: {", ".join(user_data)}')
+    else:
+        try:
+            shutil.rmtree(output)
+            return dist_root
+        except OSError as exc:
+            print(f'[AVISO] Distribuição anterior está em uso ({exc}).')
+    print(f'[AVISO] O novo build será criado em: {fallback_root}')
+    return fallback_root
+
+
 def main() -> int:
     assert_prerequisites()
     run_stamp = datetime.now().strftime('%Y%m%d_%H%M%S_%f')
     run_root = assert_within_project(BUILD_ROOT / 'runs' / run_stamp)
     run_root.mkdir(parents=True, exist_ok=True)
-    dist_root = assert_within_project(DIST_ROOT)
+    dist_root = assert_within_project(prepare_output(
+        assert_within_project(DIST_ROOT),
+        assert_within_project(ROOT / 'dist' / f'Sistema32bits_novo_{run_stamp}'),
+    ))
     output = assert_within_project(dist_root / APP_NAME)
-    if output.exists():
-        try:
-            shutil.rmtree(output)
-        except OSError as exc:
-            suffix = datetime.now().strftime('%Y%m%d_%H%M%S')
-            dist_root = assert_within_project(ROOT / 'dist' / f'Sistema32bits_novo_{suffix}')
-            output = assert_within_project(dist_root / APP_NAME)
-            print(f'[AVISO] Distribuição anterior está em uso ({exc}).')
-            print(f'[AVISO] O novo build será criado em: {dist_root}')
 
     print(f'Build {APP_NAME}: Python {sys.version.split()[0]} ({struct.calcsize("P") * 8}-bit)')
     PyInstaller.__main__.run(build_arguments(dist_root, run_root))

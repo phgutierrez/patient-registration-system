@@ -20,6 +20,8 @@ downloads/
 eggs/
 .eggs/
 lib/
+# Fontes do Vite (HTMX/Alpine): não confundir com o lib/ de ambientes Python
+!frontend/lib/
 lib64/
 parts/
 sdist/
