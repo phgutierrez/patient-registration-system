@@ -47,7 +47,10 @@ class CalendarCacheService:
             ics_url=ics_url,
             timezone_str=timezone_str,
         )
+        # _lock protege o estado em memória e nunca fica preso durante a rede;
+        # _refresh_lock serializa as atualizações (HTTP + gravação no SQLite).
         self._lock = threading.RLock()
+        self._refresh_lock = threading.Lock()
         self._memory_cache: Optional[CalendarData] = None
         self._refresh_in_progress = False
 
@@ -56,31 +59,38 @@ class CalendarCacheService:
             15,
             int(current_app.config.get('CALENDAR_CACHE_TTL_SECONDS', 300)),
         )
-        with self._lock:
-            cached = self._memory_cache
-            if cached is None:
-                cached = self._load_from_db()
-                self._memory_cache = cached
-
-            if force_refresh:
+        if force_refresh:
+            with self._refresh_lock:
+                cached = self._current_cache()
                 refreshed = self._refresh()
-                if refreshed is not None:
-                    return refreshed
-                if cached is not None:
-                    return cached._replace(source_status='stale')
-                return self._empty_error('Não foi possível atualizar a agenda.')
-
+            if refreshed is not None:
+                return refreshed
             if cached is not None:
-                age = (datetime.utcnow() - cached.fetched_at).total_seconds()
-                if age < ttl_seconds:
-                    return cached
-                self._start_background_refresh()
                 return cached._replace(source_status='stale')
+            return self._empty_error('Não foi possível atualizar a agenda.')
 
-            refreshed = self._refresh()
-            return refreshed or self._empty_error(
-                'Agenda indisponível e ainda não existe cache local.'
-            )
+        cached = self._current_cache()
+        if cached is None:
+            with self._refresh_lock:
+                # Outra requisição pode ter preenchido o cache durante a espera.
+                cached = self._current_cache()
+                if cached is None:
+                    return self._refresh() or self._empty_error(
+                        'Agenda indisponível e ainda não existe cache local.'
+                    )
+
+        age = (datetime.utcnow() - cached.fetched_at).total_seconds()
+        if age < ttl_seconds:
+            return cached
+        with self._lock:
+            self._start_background_refresh()
+        return cached._replace(source_status='stale')
+
+    def _current_cache(self) -> Optional[CalendarData]:
+        with self._lock:
+            if self._memory_cache is None:
+                self._memory_cache = self._load_from_db()
+            return self._memory_cache
 
     def _start_background_refresh(self) -> None:
         if self._refresh_in_progress:
@@ -98,7 +108,7 @@ class CalendarCacheService:
     def _background_refresh(self, app) -> None:
         try:
             with app.app_context():
-                with self._lock:
+                with self._refresh_lock:
                     self._refresh()
         except Exception:
             logger.exception(
