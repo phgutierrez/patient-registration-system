@@ -2,4 +2,4 @@
 
 BATs, README, package.json e setup.py são conferidos contra este valor nos testes.
 """
-APP_VERSION = '3.1.0'
+APP_VERSION = '3.1.1'

@@ -40,7 +40,14 @@ Este sistema otimiza o fluxo de trabalho hospitalar para gerenciar pacientes ort
 - 🔒 **Seguro** - Proteção CSRF e autenticação de usuário
 - 💾 **Armazenamento Confiável** - SQLite local, outbox transacional, checkpoints e histórico restaurável
 
-### 🆕 Versão 3.1.0 (Dezembro/2026)
+### 🆕 Versão 3.1.1 (Dezembro/2026)
+
+- ⚡ **Abertura mais rápida** em bases grandes e **agenda sem travar** enquanto o Google responde
+- 🧹 Limpeza interna e reorganização, sem mudança de telas, banco ou URLs
+- 🛡️ **O build não apaga mais uma saída que contenha dados** e o EXE passa a informar a versão
+- 📘 **Como atualizar:** [docs/ATUALIZACAO_V3.1.1.md](docs/ATUALIZACAO_V3.1.1.md) · [Notas de versão](RELEASE_NOTES_3.1.1.md)
+
+### Versão 3.1.0 (Dezembro/2026)
 
 - 🖨️ **Relatórios de cirurgias** sintético (totais, sem identificação) e detalhado, para impressão ou PDF
 - 🪟 **Cirurgias do dia em janela (modal)** e fim do pisca: a tela só troca os dados quando você pede (releitura a cada 15 min, `SURGERY_REFRESH_MINUTES`)
