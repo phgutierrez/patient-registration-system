@@ -15,7 +15,7 @@ from src.extensions import db
 from src.models.patient import Patient
 from src.models.specialty import Specialty
 from src.models.surgery_request import SurgeryRequest
-from src.models.sync import GeneratedDocumentSnapshot, SyncDeviceState
+from src.models.sync import GeneratedDocumentSnapshot, SyncDeviceState, SyncOutbox
 from src.models.user import User
 from src.pdf.snapshots import migrate_legacy_document_snapshots
 from src.services.calendar_cache_service import CalendarCacheService
@@ -260,6 +260,27 @@ class SyncSequenceTests(AppTestCase):
                                            last_consumed_sequence=consumed))
             db.session.commit()
             return sync_service._consume_source(self.SOURCE, folder)
+
+    def test_baseline_enqueues_only_entities_without_versions(self):
+        with self.app.app_context():
+            db.session.info['sync_applying'] = True  # grava como dado legado, sem eventos
+            rows = [
+                Specialty(slug=f'legado-{index}', name='Legado', sync_field_versions=raw)
+                for index, raw in enumerate(('{}', '', 'invalido', '[1]'))
+            ]
+            rows.append(Specialty(slug='versionada', name='Ok',
+                                  sync_field_versions='{"name":"0000000000001:0:a:b"}'))
+            db.session.add_all(rows)
+            db.session.commit()
+            db.session.info.pop('sync_applying')
+            expected = [row.sync_uuid for row in rows[:4]]
+
+            self.assertEqual(4, sync_service.enqueue_baseline())
+            queued = SyncOutbox.query.order_by(SyncOutbox.id).all()
+            self.assertEqual(expected, [item.entity_uuid for item in queued])
+            self.assertEqual(sorted(item.event_order for item in queued),
+                             [item.event_order for item in queued])
+            self.assertEqual(0, sync_service.enqueue_baseline())
 
     def test_nothing_new(self):
         self.assertFalse(self._consume('000000000001-a.event', 'ignorar.tmp'))
