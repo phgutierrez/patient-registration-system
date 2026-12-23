@@ -40,7 +40,16 @@ Este sistema otimiza o fluxo de trabalho hospitalar para gerenciar pacientes ort
 - 🔒 **Seguro** - Proteção CSRF e autenticação de usuário
 - 💾 **Armazenamento Confiável** - SQLite local, outbox transacional, checkpoints e histórico restaurável
 
-### 🆕 Versão 3.1.1 (Dezembro/2026)
+### 🆕 Versão 3.2.0 (Dezembro/2026)
+
+- 🔄 **As solicitações voltam a chegar aos outros computadores**, inclusive as que tinham ficado paradas (atualize e abra **todas** as estações)
+- 🩺 **Painel de sincronização** em Histórico Sync, com o motivo de cada problema e o botão **Reparar sincronização**
+- ⚡ **Controle de Cirurgias abre com a última leitura** e atualiza em segundo plano; mostra progresso e tempos
+- 🖨️ **Relatório com opções**: colunas à escolha e filtros por médico, procedimento e motivo
+- ⌨️ **A página acompanha o campo ao usar Tab**
+- 📘 **Como atualizar:** [docs/ATUALIZACAO_V3.2.0.md](docs/ATUALIZACAO_V3.2.0.md) · [Notas de versão](RELEASE_NOTES_3.2.0.md)
+
+### Versão 3.1.1 (Dezembro/2026)
 
 - ⚡ **Abertura mais rápida** em bases grandes e **agenda sem travar** enquanto o Google responde
 - 🧹 Limpeza interna e reorganização, sem mudança de telas, banco ou URLs

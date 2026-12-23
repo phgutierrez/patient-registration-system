@@ -90,7 +90,7 @@ Eventos e checkpoints usam AES-256-GCM. Cada estação grava em seu próprio
 diretório, primeiro em arquivo temporário, executa flush e publica por
 renomeação atômica. Os eventos possuem sequência e hash anterior. Arquivos
 truncados, adulterados, repetidos em outra sequência ou com lacunas interrompem
-a sincronização e aparecem no indicador global.
+a leitura daquela estação e aparecem no indicador global.
 
 A outbox é criada na mesma transação do dado clínico local. O consumo é
 idempotente pelo UUID do evento. Nunca edite ou apague manualmente
@@ -114,6 +114,19 @@ recente de forma determinística.
 Versões substituídas ficam em **Histórico Sync**, disponível a administradores,
 e podem ser restauradas. A restauração gera uma nova alteração sincronizada;
 ela não reescreve arquivos antigos.
+
+- O mesmo item criado em duas estações (status do mesmo evento da agenda, configuração da
+  especialidade, modelo de PDF) é unido em um só.
+- PDFs emitidos ao mesmo tempo com a mesma revisão são renumerados pela ordem de criação.
+
+## Eventos que não podem ser aplicados
+
+Um evento recusado fica guardado na estação e é tentado de novo; os seguintes continuam sendo lidos.
+Arquivo ausente, repetido ou adulterado interrompe somente a leitura da estação de origem.
+
+Em **Histórico Sync**, o administrador vê a situação de cada estação. **Reparar sincronização**
+reaplica o checkpoint mais recente e todos os eventos autenticados, mesmo fora da sequência. Arquivos
+adulterados continuam sendo recusados e nada é apagado da pasta.
 
 ## Perfil do usuário
 

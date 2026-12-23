@@ -38,7 +38,8 @@ def _atomic_json(path: Path, value: dict) -> None:
 
 def _load_json(path: Path) -> dict | None:
     try:
-        value = json.loads(path.read_text(encoding='utf-8'))
+        # utf-8-sig: o PowerShell 5.1 (launcher) grava JSON com BOM.
+        value = json.loads(path.read_text(encoding='utf-8-sig'))
         return value if isinstance(value, dict) else None
     except (OSError, ValueError):
         return None
@@ -82,6 +83,13 @@ class SyncRuntime:
         self.master_key = key
         self.pairing_required = False
         self.error = None
+
+
+def replace_device_uuid(local_root: Path) -> str:
+    """Troca a identidade da estação (a anterior já foi usada por outro banco)."""
+    value = str(uuid.uuid4())
+    _atomic_json(local_root / 'device.json', {'device_uuid': value})
+    return value
 
 
 def _device_uuid(local_root: Path) -> str:

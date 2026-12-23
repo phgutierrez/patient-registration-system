@@ -20,7 +20,7 @@ from src.runtime_security import require_admin
 from src.services.access_surgery_service import (
     STATUS_CANCELED, STATUS_DONE, STATUS_LABELS, STATUS_NO_ANSWER, STATUS_UNKNOWN,
     access_surgery_service, build_calendar, count_by_status, detailed_report, filter_list,
-    period_bounds, rows_in_period, shift_anchor, suspension_summary, synthetic_report,
+    filter_report, period_bounds, report_facets, rows_in_period, shift_anchor, suspension_summary, synthetic_report,
 )
 
 logger = logging.getLogger(__name__)
@@ -32,6 +32,22 @@ LIST_LIMIT = 300
 POLL_SECONDS = 3  # painel de carga inicial/período (ainda sem dados)
 SYNC_POLL_SECONDS = 5  # indicador de atualização em segundo plano (dados já na tela)
 REPORT_TYPES = ('sintetico', 'detalhado')
+# Colunas do relatório detalhado: chave -> (rótulo, marcada por padrão)
+REPORT_COLUMNS = {
+    'prontuario': ('Prontuário', True),
+    'paciente': ('Paciente', True),
+    'cadastro': ('Cadastro', True),
+    'medico': ('Médico', True),
+    'especialidade': ('Especialidade', False),
+    'procedimento': ('Procedimento', True),
+    'codigo': ('Código do procedimento', True),
+    'observacoes': ('Observações', True),
+    'status': ('Status', True),
+    'motivo': ('Motivo do cancelamento', True),
+    'descricao': ('Descrição do cancelamento', True),
+}
+REPORT_FILTERS = {'medico': 'Médico', 'proc': 'Procedimento', 'motivo': 'Motivo do cancelamento'}
+MAX_FILTER_ITEMS = 200
 MAX_REPORT_DAYS = 731  # 24 meses
 YEARS = range(1950, 2101)
 MONTHS = ('janeiro', 'fevereiro', 'março', 'abril', 'maio', 'junho', 'julho', 'agosto',
@@ -58,6 +74,25 @@ def _prepare_service():
     base = current_app.config.get('INSTANCE_PATH') or current_app.instance_path
     access_surgery_service.configure(Path(base) / 'access_cache')
     return _access_config()
+
+
+def preload() -> None:
+    """Começa a leitura do Access em segundo plano (no login do administrador)."""
+    if current_app.config.get('TESTING'):
+        return
+    try:
+        access_surgery_service.get_view(_prepare_service())
+    except Exception as exc:  # nunca pode atrapalhar o login
+        logger.warning('Pré-carga de cirurgias não iniciada (%s).', type(exc).__name__)
+
+
+def _age_text(age: float | None) -> str:
+    if age is None or age < 60:
+        return ''
+    minutes = int(age // 60)
+    if minutes < 60:
+        return f'há {minutes} min'
+    return f'há {minutes // 60} h' if minutes < 48 * 60 else f'há {minutes // 1440} dias'
 
 
 def _params(source) -> dict:
@@ -124,7 +159,8 @@ def _render_index(params: dict, config, retry: bool = False):
         'period_pending': period_pending, 'error': None if ready else state.error,
         'retry_url': url_for('surgery_control.index', retry=1, **args) if period_pending else None,
         'wait_url': url_for('surgery_control.load_status', modo='aguardando', **args),
-        'age_minutes': None if state.age is None else int(state.age // 60),
+        'age_text': _age_text(state.age), 'timings': '',
+        'report_columns': REPORT_COLUMNS, 'report_filters': REPORT_FILTERS, 'facets': {},
         'warnings': (), 'synced_at': None, 'origin': '', 'calendar': None, 'counts': None,
         'list_rows': [], 'list_total': 0, 'undated_total': 0, 'undated_since': None, 'suspensions': None,
     }
@@ -136,6 +172,7 @@ def _render_index(params: dict, config, retry: bool = False):
                              params['status'], params['query'])
         context.update(
             warnings=snapshot.warnings, synced_at=snapshot.synced_at, origin=snapshot.origin,
+            timings=snapshot.timings, facets=report_facets(snapshot.rows),
             calendar=build_calendar(view, anchor, snapshot.rows, today),
             counts=count_by_status(period_rows),
             list_rows=listed[:LIST_LIMIT], list_total=len(listed),
@@ -196,7 +233,14 @@ def _report_options(source, params: dict) -> tuple[dict, list[str]]:
         last = first + timedelta(days=MAX_REPORT_DAYS)
         notes.append('O período foi limitado a 24 meses.')
     kind = source.get('tipo') if source.get('tipo') in REPORT_TYPES else 'sintetico'
-    return {'tipo': kind, 'de': first, 'ate': last, 'status': params['status'],
+    columns = [key for key in REPORT_COLUMNS if key in source.getlist('col')]
+    if not columns:
+        columns = [key for key, (_, default) in REPORT_COLUMNS.items() if default]
+    filters = {
+        name: list(dict.fromkeys(value[:200] for value in source.getlist(name) if value))[:MAX_FILTER_ITEMS]
+        for name in REPORT_FILTERS
+    }
+    return {'tipo': kind, 'colunas': columns, 'filtros': filters, 'de': first, 'ate': last, 'status': params['status'],
             # a busca por paciente só vale no detalhado: o sintético não identifica ninguém
             'q': params['query'] if kind == 'detalhado' else ''}, notes
 
@@ -216,7 +260,8 @@ def report():
         state = access_surgery_service.ensure_range(config, first, force=request.args.get('retry') == '1')
     snapshot = state.snapshot
     args = {'tipo': options['tipo'], 'de': first.isoformat(), 'ate': last.isoformat(),
-            'status': options['status'] or None, 'q': options['q'] or None}
+            'status': options['status'] or None, 'q': options['q'] or None,
+            'col': options['colunas'], **options['filtros']}
     back_url = url_for('surgery_control.index', date=first.isoformat())
     if snapshot is None or not access_surgery_service.is_covered(first):
         return render_template(
@@ -224,11 +269,23 @@ def report():
             elapsed=int(state.elapsed), error=state.error, back_url=back_url,
             reload_url=url_for('surgery_control.report', **args),
             retry_url=url_for('surgery_control.report', retry=1, **args))
-    rows = filter_list(rows_in_period(snapshot.rows, first, last), options['status'], options['q'])
-    undated = filter_list([r for r in snapshot.rows if r.programada is None], options['status'], options['q'])
+    chosen = options['filtros']
+
+    def select(source_rows):
+        return filter_report(filter_list(source_rows, options['status'], options['q']),
+                             chosen['medico'], chosen['proc'], chosen['motivo'])
+
+    rows = select(rows_in_period(snapshot.rows, first, last))
+    undated = select([r for r in snapshot.rows if r.programada is None])
+    facets = report_facets(snapshot.rows) if any(chosen.values()) else {}
+    filter_labels = [
+        (REPORT_FILTERS[name], [dict(facets[name]).get(key, key) for key in keys])
+        for name, keys in chosen.items() if keys
+    ]
     data = (detailed_report if options['tipo'] == 'detalhado' else synthetic_report)(rows)
     return render_template(
         'surgery_control/report.html', options=options, notes=notes, data=data,
+        columns=REPORT_COLUMNS, filter_labels=filter_labels,
         undated_total=len(undated), undated_since=snapshot.undated_since, warnings=snapshot.warnings,
         synced_at=snapshot.synced_at, origin=snapshot.origin, generated_at=datetime.now(),
         generated_by=current_user.full_name or current_user.username, status_labels=STATUS_LABELS,

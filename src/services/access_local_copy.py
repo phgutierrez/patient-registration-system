@@ -14,6 +14,7 @@ cópia costuma ser bem mais rápido. A cópia:
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import os
 import shutil
@@ -25,6 +26,7 @@ from src.services.access_patient_service import AccessConfig
 logger = logging.getLogger(__name__)
 
 CHUNK_BYTES = 1024 * 1024
+PROGRESS_EVERY = 8  # blocos entre avisos de progresso
 DEFAULT_MAX_MB = 500
 DEFAULT_MIN_INTERVAL = 10 * 60
 
@@ -58,9 +60,34 @@ class LocalCopyManager:
         digest = hashlib.sha1(source.lower().encode('utf-8')).hexdigest()[:12]
         return self.cache_dir / f'cirurgias_{digest}.accdb'
 
-    def prepare(self, config: AccessConfig, force: bool = False) -> tuple[AccessConfig | None, str | None, dict]:
+    def _known(self, destination: Path) -> dict | None:
+        """Registro da última cópia, também o de uma execução anterior do sistema."""
+        key = str(destination)
+        if key not in self._state:
+            try:
+                saved = json.loads(destination.with_suffix('.json').read_text(encoding='utf-8'))
+                # Só vale se o arquivo local for mesmo o que foi registrado.
+                if destination.stat().st_size == saved['local_size']:
+                    self._state[key] = {
+                        'signature': tuple(saved['signature']), 'copied_at': float(saved['copied_at']),
+                    }
+            except (OSError, ValueError, KeyError, TypeError):
+                return None
+        return self._state.get(key)
+
+    def _remember(self, destination: Path, signature: tuple) -> None:
+        state = {'signature': signature, 'copied_at': self.clock()}
+        self._state[str(destination)] = state
+        try:
+            destination.with_suffix('.json').write_text(
+                json.dumps({**state, 'local_size': destination.stat().st_size}), encoding='utf-8')
+        except OSError:
+            logger.debug('Não foi possível registrar a cópia local do Access.')
+
+    def prepare(self, config: AccessConfig, force: bool = False, progress=None) -> tuple[AccessConfig | None, str | None, dict]:
         """Devolve ``(config_local | None, aviso | None, info)``.
 
+        ``progress(feitos_mb, total_mb)`` é chamado durante a cópia.
         ``info`` traz ``copied`` (bool), ``seconds`` e ``megabytes`` para o log.
         """
         info = {'copied': False, 'seconds': 0.0, 'megabytes': 0.0}
@@ -78,26 +105,26 @@ class LocalCopyManager:
 
         destination = self._destination(source)
         signature = (stat.st_size, int(stat.st_mtime))
-        known = self._state.get(str(destination))
+        known = self._known(destination)
         exists = destination.is_file()
         if exists and known:
             unchanged = known['signature'] == signature
-            recent = (self.clock() - known['copied_at']) < self.min_interval
+            recent = 0 <= (self.clock() - known['copied_at']) < self.min_interval
             if unchanged or (recent and not force):
                 return self._local_config(destination), None, info
         try:
-            info['seconds'] = self._copy(source, destination, stat.st_size)
+            info['seconds'] = self._copy(source, destination, stat.st_size, progress)
         except Exception as exc:
             logger.warning('Falha ao copiar o banco Access para o disco local (%s).', type(exc).__name__)
             if exists:  # mantém a cópia anterior, mesmo velha, em vez de voltar à rede lenta
                 return self._local_config(destination), 'Cópia local desatualizada: não foi possível renová-la agora.', info
             return None, 'Cópia local indisponível (falha ao copiar). Lendo direto pela rede.', info
         info['copied'] = True
-        self._state[str(destination)] = {'signature': signature, 'copied_at': self.clock()}
+        self._remember(destination, signature)
         self._cleanup(keep=destination)
         return self._local_config(destination), None, info
 
-    def _copy(self, source: str, destination: Path, size: int) -> float:
+    def _copy(self, source: str, destination: Path, size: int, progress=None) -> float:
         """Copia em blocos para ``.part`` e troca atomicamente. Devolve os segundos gastos."""
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         free = self._disk_usage(self.cache_dir).free
@@ -107,7 +134,11 @@ class LocalCopyManager:
         started = self.clock()
         try:
             with open(source, 'rb') as reader, open(part, 'wb') as writer:
+                blocks = 0
                 while True:
+                    if progress is not None and blocks % PROGRESS_EVERY == 0:
+                        progress(blocks * CHUNK_BYTES // 1048576, max(1, size // 1048576))
+                    blocks += 1
                     block = reader.read(CHUNK_BYTES)
                     if not block:
                         break
@@ -126,7 +157,7 @@ class LocalCopyManager:
     def _cleanup(self, keep: Path) -> None:
         try:
             for item in self.cache_dir.glob('cirurgias_*'):
-                if item != keep:
+                if item not in (keep, keep.with_suffix('.json')):
                     item.unlink()
         except OSError:
             logger.debug('Não foi possível limpar cópias antigas do Access.')

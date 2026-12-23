@@ -10,6 +10,64 @@
     </div>
   </div>
 
+  {% if overview %}
+  {% set st = overview.status %}
+  <section class="card border-0 shadow-sm mb-4" aria-labelledby="syncPanelTitle">
+    <div class="card-body">
+      <h2 id="syncPanelTitle" class="h5">Situação deste computador</h2>
+      {% if st.problem == 'share' or overview.share_error %}
+      <div class="alert alert-danger" role="alert">Não foi possível acessar a pasta compartilhada. Verifique a rede. <small class="d-block">{{ overview.share_error or st.last_error }}</small></div>
+      {% elif st.problem == 'publish' %}
+      <div class="alert alert-danger" role="alert"><strong>As alterações deste computador não estão sendo enviadas.</strong> Peça à TI permissão de gravação na pasta abaixo para o usuário do Windows deste computador. <small class="d-block">{{ st.last_error }}</small></div>
+      {% elif st.problem == 'partial' %}
+      <div class="alert alert-warning" role="alert">A sincronização funciona em parte. Veja abaixo o que está parado.</div>
+      {% elif st.ready %}
+      <div class="alert alert-success" role="status">Sincronização funcionando.</div>
+      {% endif %}
+      <dl class="row mb-2">
+        <dt class="col-sm-3">Pasta usada</dt><dd class="col-sm-9 text-break">{{ overview.shared_root or 'não configurada' }}</dd>
+        <dt class="col-sm-3">Aguardando envio</dt><dd class="col-sm-9">{{ st.pending if st.pending is not none else '—' }}</dd>
+        <dt class="col-sm-3">Enviadas por este computador</dt><dd class="col-sm-9">{{ overview.own_published or 0 }}</dd>
+        <dt class="col-sm-3">Código deste computador</dt><dd class="col-sm-9"><code>{{ (st.device_uuid or '—')[:8] }}</code></dd>
+      </dl>
+      <h3 class="h6">Outros computadores</h3>
+      <div class="table-responsive">
+        <table class="table table-sm align-middle">
+          <thead><tr><th>Código</th><th>Recebidas</th><th>Última recebida</th><th>Situação</th></tr></thead>
+          <tbody>
+            {% for device in overview.devices %}
+            <tr>
+              <td><code>{{ device.uuid[:8] }}</code></td>
+              <td>{{ device.consumed }} de {{ device.available }}</td>
+              <td>{{ device.last_seen_at.strftime('%d/%m/%Y %H:%M') ~ ' (UTC)' if device.last_seen_at else '—' }}</td>
+              <td>{% if device.error %}<strong>{{ explain(device.error) }}</strong><small class="d-block text-secondary">{{ device.error }}</small>
+                  {% elif device.consumed < device.available %}Recebendo{% else %}Em dia{% endif %}</td>
+            </tr>
+            {% else %}
+            <tr><td colspan="4" class="text-secondary">Nenhum outro computador publicou dados nesta pasta.</td></tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% if overview.retries %}
+      <h3 class="h6">Alterações recebidas que aguardam nova tentativa ({{ st.retrying }})</h3>
+      <ul class="small">
+        {% for row in overview.retries %}
+        <li>Origem <code>{{ row.source_device_uuid[:8] }}</code>, <code>{{ row.reason[:160] }}</code> — {{ explain(row.reason) }}</li>
+        {% endfor %}
+      </ul>
+      {% endif %}
+      <form method="post" action="{{ url_for('sync.repair') }}"
+            data-confirm="Reparar a sincronização? Os dados da pasta compartilhada serão relidos. Nenhum arquivo é apagado.">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <button type="submit" class="btn btn-outline-primary">Reparar sincronização</button>
+        <small class="text-secondary ms-2">Use somente se houver um computador parado na lista acima.</small>
+      </form>
+    </div>
+  </section>
+  {% endif %}
+
+  <h2 class="h5">Conflitos entre computadores</h2>
   <div class="card border-0 shadow-sm">
     <div class="table-responsive">
       <table class="table align-middle mb-0">

@@ -1,4 +1,14 @@
-{% from "surgery_control/_macros.html" import status_badge, procedure, suspension %}
+{% from "surgery_control/_macros.html" import status_badge %}
+{% macro cell(row, key) %}
+{%- set link = row.vinculo if row.status == 'cancelada' else none -%}
+{%- if key == 'cadastro' %}{{ row.cadastro.strftime('%d/%m/%Y') if row.cadastro else '—' }}
+{%- elif key == 'procedimento' %}{% if row.procedimento_nome %}{{ row.procedimento_nome }}{% else %}<span class="sc-note">{{ 'Procedimento não localizado' if row.procedimento_codigo else 'Procedimento não informado' }}</span>{% endif %}
+{%- elif key == 'codigo' %}{{ row.procedimento_codigo or '—' }}
+{%- elif key == 'status' %}{{ status_badge(row) }}
+{%- elif key == 'motivo' %}{% if row.status != 'cancelada' %}—{% elif link and link.estado == 'confirmado' %}{{ link.grupo or 'Sem grupo informado' }}{% else %}<span class="sc-note">{{ link.label if link else 'Motivo não localizado' }}</span>{% endif %}
+{%- elif key == 'descricao' %}{{ link.descricao if link and link.descricao else '—' }}
+{%- else %}{{ row[key] or '—' }}{% endif -%}
+{% endmacro %}
 <!DOCTYPE html>
 <html lang="pt-BR">
 <head>
@@ -20,6 +30,7 @@
     <h2>{{ 'Relatório detalhado' if options.tipo == 'detalhado' else 'Relatório sintético' }}</h2>
     <p>Data programada de <strong>{{ options.de.strftime('%d/%m/%Y') }}</strong> a <strong>{{ options.ate.strftime('%d/%m/%Y') }}</strong>
        · Status: {{ status_labels[options.status] if options.status else 'todos' }}{% if options.q %} · Busca: {{ options.q }}{% endif %}</p>
+    {% for label, values in filter_labels %}<p>{{ label }}: <strong>{{ values|join('; ') }}</strong></p>{% endfor %}
     <p class="sc-meta">Gerado em {{ generated_at.strftime('%d/%m/%Y %H:%M') }} por {{ generated_by }} · Dados lidos do Access em {{ synced_at.strftime('%d/%m/%Y %H:%M') }}{% if origin == 'cópia local' %} (cópia local){% endif %}</p>
     <p class="sc-report-confidential">{{ 'Documento confidencial: contém dados identificáveis de pacientes.' if options.tipo == 'detalhado' else 'Uso interno: totais sem identificação de pacientes.' }}</p>
   </header>
@@ -42,18 +53,10 @@
       <h3>{{ weekdays[group.date.weekday()] }}, {{ group.date.strftime('%d/%m/%Y') }}
         <small>{{ group.counts.total }} cirurgia(s) · {{ group.counts.sem_resposta }} sem resposta · {{ group.counts.realizada }} realizada(s) · {{ group.counts.cancelada }} cancelada(s){% if group.counts.desconhecido %} · {{ group.counts.desconhecido }} desconhecido(s){% endif %}</small></h3>
       <table class="sc-report-table sc-report-detail">
-        <thead><tr><th>Prontuário</th><th>Paciente</th><th>Cadastro</th><th>Médico</th><th>Procedimento</th><th>Observações</th><th>Status / motivo</th></tr></thead>
+        <thead><tr>{% for key in options.colunas %}<th class="sc-col-{{ key }}">{{ {'codigo': 'Código', 'motivo': 'Motivo', 'descricao': 'Descrição'}.get(key, columns[key][0]) }}</th>{% endfor %}</tr></thead>
         <tbody>
           {% for row in group.rows %}
-          <tr>
-            <td>{{ row.prontuario or '—' }}</td>
-            <td>{{ row.paciente or '—' }}</td>
-            <td>{{ row.cadastro.strftime('%d/%m/%Y') if row.cadastro else '—' }}</td>
-            <td>{{ row.medico or '—' }}</td>
-            <td>{{ procedure(row) }}</td>
-            <td class="sc-obs-cell">{{ row.observacoes or '—' }}</td>
-            <td>{{ status_badge(row) }}{{ suspension(row) }}</td>
-          </tr>
+          <tr>{% for key in options.colunas %}<td class="sc-col-{{ key }}">{{ cell(row, key) }}</td>{% endfor %}</tr>
           {% endfor %}
         </tbody>
       </table>

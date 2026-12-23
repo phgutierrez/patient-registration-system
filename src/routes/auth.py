@@ -115,6 +115,9 @@ def select_user():
                 session.permanent = True
                 login_user(pending_user, remember=False, fresh=True)
                 bind_session_to_current_runtime()
+                if pending_user.is_admin:
+                    from src.routes.surgery_control import preload
+                    preload()
 
                 if pending_user.must_change_password:
                     flash('Antes de continuar, defina uma nova senha.', 'warning')

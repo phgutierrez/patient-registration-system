@@ -835,3 +835,6 @@ body.sidebar-collapsed .sidebar-pin-btn .lucide-chevrons-right { display: inline
 .shutdown-done { font-size: 4rem; color: #10b981; }
 .shutdown-title { color: #1e293b; margin: 1rem 0; }
 .shutdown-text { color: #64748b; margin: 0; }
+
+/* Reserva o espaço do rodapé fixo ao rolar até um campo (complementa app-shell.js). */
+html { scroll-padding-block: 1rem 4.5rem; }

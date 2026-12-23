@@ -66,6 +66,10 @@ class SyncAdapter:
     references: tuple[Reference, ...] = ()
     factory: Callable[[str], object] | None = None
     natural_key: str | None = None
+    # A chave natural identifica o mesmo item em qualquer estação: UUIDs
+    # diferentes são unidos por alias. Não vale para usuários, cujo conflito de
+    # username tem regra própria (podem ser pessoas diferentes).
+    merge_equivalent: bool = False
     _reference_by_event: dict[str, Reference] = field(init=False, default_factory=dict)
 
     def __post_init__(self):
@@ -101,25 +105,71 @@ class SyncAdapter:
         for reference in self.references:
             if reference.event_field not in selected:
                 continue
-            target = getattr(obj, reference.relationship, None)
-            result[reference.event_field] = (
-                getattr(target, 'sync_uuid', None) if target is not None else None
-            )
+            result[reference.event_field] = self.reference_uuid(obj, reference)
         return result
 
+    @staticmethod
+    def reference_uuid(obj, reference: Reference) -> str | None:
+        """UUID do item referenciado, a partir da chave estrangeira.
+
+        O relacionamento não serve de fonte: em um objeto novo criado só com a
+        chave (``patient_id=...``) ele ainda vale ``None`` antes do flush.
+        """
+        local_id = getattr(obj, reference.local_fk)
+        with db.session.no_autoflush:
+            if local_id is None:
+                target = getattr(obj, reference.relationship, None)
+            else:
+                target_model = adapters_by_name()[reference.target_type].model
+                target = db.session.get(target_model, local_id)
+        return target.sync_uuid if target is not None else None
+
+    def find(self, entity_uuid: str):
+        """Objeto local com esse UUID, direto ou por alias."""
+        from src.models.sync import SyncEntityAlias
+
+        # Sem autoflush: quem chama pode ter um objeto ainda incompleto na sessão.
+        with db.session.no_autoflush:
+            existing = self.model.query.filter_by(sync_uuid=entity_uuid).first()
+            if existing is not None or not self.merge_equivalent:
+                return existing
+            alias = SyncEntityAlias.query.filter_by(
+                entity_type=self.entity_type, alias_uuid=entity_uuid,
+            ).first()
+            if alias is None:
+                return None
+            return self.model.query.filter_by(sync_uuid=alias.entity_uuid).first()
+
+    def _find_equivalent(self, changes: dict):
+        value = changes.get(self.natural_key) if self.natural_key else None
+        if not value:
+            return None
+        reference = self._reference_by_event.get(self.natural_key)
+        if reference is None:
+            return self.model.query.filter_by(
+                **{self.natural_key: decode_value(value)}
+            ).first()
+        target = adapters_by_name()[reference.target_type].find(str(value))
+        if target is None:
+            return None
+        return self.model.query.filter_by(**{reference.local_fk: target.id}).first()
+
     def find_or_create(self, entity_uuid: str, changes: dict):
-        existing = self.model.query.filter_by(sync_uuid=entity_uuid).first()
+        existing = self.find(entity_uuid)
         if existing is not None:
             return existing, False
-        if self.natural_key and changes.get(self.natural_key):
-            candidate = self.model.query.filter_by(
-                **{self.natural_key: decode_value(changes[self.natural_key])}
-            ).first()
-            if (
-                candidate is not None
-                and not candidate.get_sync_field_versions()
-            ):
+        candidate = self._find_equivalent(changes)
+        if candidate is not None:
+            if not candidate.get_sync_field_versions():
                 candidate.sync_uuid = entity_uuid
+                return candidate, False
+            if self.merge_equivalent:
+                from src.models.sync import SyncEntityAlias
+                db.session.add(SyncEntityAlias(
+                    entity_type=self.entity_type,
+                    alias_uuid=entity_uuid,
+                    entity_uuid=candidate.sync_uuid,
+                ))
                 return candidate, False
         obj = self.factory(entity_uuid) if self.factory else self.model()
         obj.sync_uuid = entity_uuid
@@ -137,10 +187,7 @@ class SyncAdapter:
         # O objeto atual ainda pode não ter sua FK obrigatória. Uma query normal
         # faria autoflush e tentaria inseri-lo incompleto antes de encontrarmos o
         # alvo, causando NOT NULL em specialty_id/patient_id.
-        with db.session.no_autoflush:
-            target = target_adapter.model.query.filter_by(
-                sync_uuid=str(value)
-            ).first()
+        target = target_adapter.find(str(value))
         if target is None:
             raise DeferredDependency(
                 f'{reference.target_type} {value} ainda não foi sincronizado.'
@@ -184,11 +231,14 @@ def adapters_by_name() -> dict[str, SyncAdapter]:
             'specialty', Specialty,
             ('slug', 'name', 'is_active', 'created_at', 'updated_at'),
             natural_key='slug',
+            merge_equivalent=True,
         ),
         SyncAdapter(
             'specialty_settings', SpecialtySettings,
             ('agenda_url', 'forms_url', 'created_at', 'updated_at'),
             (Reference('specialty_uuid', 'specialty_id', 'specialty', 'specialty', False),),
+            natural_key='specialty_uuid',
+            merge_equivalent=True,
         ),
         SyncAdapter(
             'specialty_procedure', SpecialtyProcedure,
@@ -253,6 +303,7 @@ def adapters_by_name() -> dict[str, SyncAdapter]:
                 ),
             ),
             natural_key='event_uid',
+            merge_equivalent=True,
         ),
         SyncAdapter(
             'document_template', DocumentTemplateArchive,
@@ -261,7 +312,9 @@ def adapters_by_name() -> dict[str, SyncAdapter]:
                 'pdf_bytes', 'created_at',
             ),
             natural_key='template_sha256',
-        ),        SyncAdapter(
+            merge_equivalent=True,
+        ),
+        SyncAdapter(
             'generated_document', GeneratedDocumentSnapshot,
             (
                 'document_type', 'revision', 'output_filename', 'payload_json',

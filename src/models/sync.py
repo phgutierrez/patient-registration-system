@@ -86,6 +86,40 @@ class SyncDeviceState(db.Model):
     last_error = db.Column(db.String(500), nullable=True)
 
 
+class SyncEntityAlias(db.Model):
+    """UUID de outra estação para um item que aqui já existia com outro UUID.
+
+    Ocorre quando duas estações criam o mesmo item antes de se falarem (ex.: o
+    status do mesmo evento da agenda). A tabela é local e não é publicada.
+    """
+
+    __tablename__ = 'sync_entity_aliases'
+
+    id = db.Column(db.Integer, primary_key=True)
+    entity_type = db.Column(db.String(50), nullable=False)
+    alias_uuid = db.Column(db.String(36), nullable=False)
+    entity_uuid = db.Column(db.String(36), nullable=False)
+    created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+
+    __table_args__ = (
+        db.UniqueConstraint('entity_type', 'alias_uuid', name='uq_sync_entity_alias'),
+    )
+
+
+class SyncRetryEvent(db.Model):
+    """Evento recebido que ainda não pôde ser aplicado; é tentado de novo."""
+
+    __tablename__ = 'sync_retry_events'
+
+    id = db.Column(db.Integer, primary_key=True)
+    event_uuid = db.Column(db.String(36), unique=True, nullable=False, index=True)
+    source_device_uuid = db.Column(db.String(36), nullable=False)
+    source_sequence = db.Column(db.Integer, nullable=False)
+    payload_json = db.Column(db.Text, nullable=False)
+    reason = db.Column(db.String(500), nullable=False)
+    created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+
+
 class SyncAuditRevision(db.Model):
     __tablename__ = 'sync_audit_revisions'
 

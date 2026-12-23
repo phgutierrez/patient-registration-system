@@ -7,6 +7,9 @@ configuração e a classificação de erros são as de ``AccessPatientService``.
 from __future__ import annotations
 
 import calendar as _calendar
+import gzip
+import hashlib
+import json
 import logging
 import os
 import re
@@ -14,8 +17,9 @@ import threading
 import time
 import unicodedata
 from collections import defaultdict
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from datetime import date, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 from src.services.access_local_copy import LocalCopyManager
@@ -39,6 +43,8 @@ FETCH_BATCH = 500
 PROCEDURE_CAP = 100000  # tabela de referência: lida inteira (só código e nome)
 PROCEDURE_TTL = 24 * 3600
 REPORT_ROW_LIMIT = 3000
+STORE_FILENAME = 'cirurgias-leitura.json.gz'  # última leitura, para abrir sem esperar o Access
+STORE_FORMAT = 1
 MIN_VALID_YEAR = 1950  # datas "zero" do Access (1899/1900) são tratadas como inválidas
 
 STATUS_NO_ANSWER, STATUS_CANCELED, STATUS_DONE, STATUS_UNKNOWN = 'sem_resposta', 'cancelada', 'realizada', 'desconhecido'
@@ -216,6 +222,7 @@ class SurgerySnapshot:
     undated_since: date | None = None  # sem data: só cadastros a partir daqui
     origin: str = 'rede'  # 'rede' ou 'cópia local'
     version: int = 0  # muda a cada nova montagem; a tela usa para avisar que há dados novos
+    timings: str = ''  # duração da última carga completa, para diagnosticar lentidão
 
 
 def link_suspensions(rows: list[SurgeryRow], suspensions: list[dict] | None) -> list[SurgeryRow]:
@@ -369,6 +376,62 @@ def filter_list(rows, status: str = '', query: str = '') -> list[SurgeryRow]:
 
 # ------------------------------------------------------------------ relatórios
 
+EMPTY_KEY = '-'  # médico, procedimento ou motivo não informado
+
+
+def doctor_key(row: SurgeryRow) -> str:
+    return normalize_text(row.medico) or EMPTY_KEY
+
+
+def procedure_key(row: SurgeryRow) -> str:
+    return _code_key(row.procedimento_codigo) or EMPTY_KEY
+
+
+def reason_key(row: SurgeryRow) -> str | None:
+    """Motivo confirmado do cancelamento; ``None`` quando não há motivo confirmado."""
+    link = row.vinculo
+    if row.status != STATUS_CANCELED or link is None or link.estado != LINK_CONFIRMED:
+        return None
+    return normalize_text(link.grupo) or EMPTY_KEY
+
+
+def report_facets(rows) -> dict[str, list[tuple[str, str]]]:
+    """Opções (chave, rótulo) dos filtros do relatório, em ordem alfabética."""
+    doctors: dict[str, SurgeryRow] = {}
+    procedures: dict[tuple, SurgeryRow] = {}
+    reasons: dict[str, SurgeryRow] = {}
+    for row in rows:  # primeiro os valores distintos: normalizar cada linha seria lento
+        doctors.setdefault(row.medico, row)
+        procedures.setdefault((row.procedimento_codigo, row.procedimento_nome), row)
+        if row.vinculo is not None and row.vinculo.estado == LINK_CONFIRMED:
+            reasons.setdefault(row.vinculo.grupo, row)
+
+    def options(samples, key_of, label_of):
+        found: dict[str, str] = {}
+        for row in samples.values():
+            found.setdefault(key_of(row), label_of(row))
+        return sorted(found.items(), key=lambda item: (item[0] == EMPTY_KEY, normalize_text(item[1])))
+
+    return {
+        'medico': options(doctors, doctor_key, lambda r: r.medico or 'Médico não informado'),
+        'proc': options(procedures, procedure_key, lambda r: (
+            f'{r.procedimento_nome or "Procedimento não localizado"} ({r.procedimento_codigo})'
+            if r.procedimento_codigo else 'Procedimento não informado')),
+        'motivo': options(reasons, lambda r: normalize_text(r.vinculo.grupo) or EMPTY_KEY,
+                          lambda r: r.vinculo.grupo.strip() or NO_GROUP_LABEL),
+    }
+
+
+def filter_report(rows, doctors=(), procedures=(), reasons=()) -> list[SurgeryRow]:
+    """Dentro de cada filtro vale qualquer item marcado; os filtros se somam entre si."""
+    return [
+        row for row in rows
+        if (not doctors or doctor_key(row) in doctors)
+        and (not procedures or procedure_key(row) in procedures)
+        and (not reasons or reason_key(row) in reasons)
+    ]
+
+
 def _tally(rows, key_of, label_of) -> list[dict]:
     groups: dict[str, dict] = {}
     for row in rows:
@@ -455,6 +518,7 @@ class AccessSurgeryService:
         self._copy_manager = copy_manager
         self._history_months = history_months
         self._refresh_minutes = refresh_minutes
+        self._store_path: Path | None = None
         self._version = 0  # não reinicia com a configuração
         self._lock = threading.RLock()
         self._reset_state()
@@ -481,6 +545,9 @@ class AccessSurgeryService:
         self._synced_at: datetime | None = None
         self._snapshot: SurgerySnapshot | None = None
         self._loading_range = False
+        self._progress_at = 0.0
+        self._timings = ''
+        self._restore_tried = False
 
     def invalidate(self) -> None:
         with self._lock:
@@ -491,6 +558,70 @@ class AccessSurgeryService:
         with self._lock:
             if self._copy_manager is None and cache_dir:
                 self._copy_manager = LocalCopyManager(cache_dir)
+            if cache_dir:
+                self._store_path = Path(cache_dir) / STORE_FILENAME
+
+    # -- última leitura em disco ----------------------------------------------
+
+    @staticmethod
+    def _store_key(config: AccessConfig) -> str:
+        return hashlib.sha256(repr(config.signature).encode('utf-8')).hexdigest()
+
+    def _save_store(self, config: AccessConfig, rows, registry, warnings, origin,
+                    covered_from: date, undated_since: date | None, synced_at: datetime, timings: str) -> None:
+        """Guarda a janela recente. Falhar aqui não afeta a tela."""
+        path = self._store_path
+        if path is None:
+            return
+        temporary = path.with_suffix('.tmp')
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            data = {
+                'format': STORE_FORMAT, 'config': self._store_key(config),
+                'rows': [asdict(row) for row in rows], 'registry': registry,
+                'warnings': list(warnings), 'origin': origin, 'covered_from': covered_from,
+                'undated_since': undated_since, 'synced_at': synced_at, 'timings': timings,
+            }
+            with gzip.open(temporary, 'wt', encoding='utf-8', compresslevel=3) as handle:
+                json.dump(data, handle, ensure_ascii=False, default=lambda value: value.isoformat())
+            os.replace(temporary, path)
+        except Exception as exc:
+            logger.warning('Não foi possível guardar a última leitura de cirurgias (%s).', type(exc).__name__)
+            temporary.unlink(missing_ok=True)
+
+    def _restore_store(self, config: AccessConfig) -> None:
+        """Recupera a última leitura desta mesma configuração do Access, se houver."""
+        self._restore_tried = True
+        if self._store_path is None or not self._store_path.is_file():
+            return
+
+        def day(value):
+            return date.fromisoformat(value) if value else None
+
+        try:
+            with gzip.open(self._store_path, 'rt', encoding='utf-8') as handle:
+                data = json.load(handle)
+            if data['format'] != STORE_FORMAT or data['config'] != self._store_key(config):
+                return
+            rows = [SurgeryRow(**{**item, 'cadastro': day(item['cadastro']), 'programada': day(item['programada']),
+                                  'vinculo': None}) for item in data['rows']]
+            registry = data['registry']
+            if registry is not None:
+                registry = [{**item, 'data': day(item['data'])} for item in registry]
+            synced_at = datetime.fromisoformat(data['synced_at'])
+            covered, undated = day(data['covered_from']), day(data['undated_since'])
+            warnings, origin, timings = tuple(data['warnings']), data['origin'], data['timings']
+        except Exception as exc:  # arquivo de outra versão ou danificado: segue a carga normal
+            logger.warning('Última leitura de cirurgias ignorada (%s).', type(exc).__name__)
+            return
+        self._base_rows, self._registry, self._warnings = rows, registry, warnings
+        self._origin, self._covered_from, self._undated_since = origin, covered, undated
+        self._timings = timings
+        self._assemble(synced_at)
+        self._status = 'ready'
+        # Idade real da leitura; relógio adiantado/atrasado conta como leitura vencida.
+        age = (datetime.now() - synced_at).total_seconds()
+        self._loaded_at = self.clock() - (age if age >= 0 else self._refresh_after() + 1)
 
     def _history(self) -> int:
         if self._history_months is not None:
@@ -541,12 +672,14 @@ class AccessSurgeryService:
         with self._lock:
             self._check_signature(config)
             now = self.clock()
-            if self._status == 'loading' and now - self._started_at > STUCK_AFTER_SECONDS:
+            if self._status == 'loading' and now - self._progress_at > STUCK_AFTER_SECONDS:
                 self._generation += 1  # o resultado da thread presa será descartado
                 self._fail(self._generation, AccessLookupError(
                     'ACCESS_TIMEOUT', 'A leitura do banco do CPAM demorou demais e foi interrompida.',
                     'Verifique a rede e o tamanho do banco; use "Tentar novamente".', 504))
             if self._status != 'loading':
+                if self._snapshot is None and not self._restore_tried:
+                    self._restore_store(config)
                 cooling = self._cooling(now)
                 if self._snapshot is None and not cooling:
                     self._start_full(config, today or date.today(), 'Carga inicial')
@@ -588,7 +721,7 @@ class AccessSurgeryService:
 
     def _begin(self, reason: str, phase: str) -> int:
         self._status, self._reason, self._phase = 'loading', reason, phase
-        self._started_at = self.clock()
+        self._started_at = self._progress_at = self.clock()
         self._error = None
         return self._generation
 
@@ -615,6 +748,7 @@ class AccessSurgeryService:
         with self._lock:
             if generation == self._generation:
                 self._phase = phase
+                self._progress_at = self.clock()
 
     # -- execução da carga (thread própria) -----------------------------------
 
@@ -639,8 +773,9 @@ class AccessSurgeryService:
         with self._lock:
             if generation != self._generation:
                 return  # resultado descartado (config mudou ou carga travada anterior)
-            raw_rows, registry, registry_ok, warnings, origin, undated_since = result
+            raw_rows, registry, registry_ok, warnings, origin, undated_since, timings = result
             if full:
+                self._timings = timings
                 base, linked = list(raw_rows), (registry if registry_ok else None)
                 covered = start
                 # Atualização automática: mantém períodos antigos que o usuário já carregou,
@@ -666,6 +801,10 @@ class AccessSurgeryService:
             self._loaded_at = self.clock()
             logger.info('Cirurgias carregadas (%s): %d linhas em %.1f s', 'completa' if full else 'período',
                         len(self._base_rows), self.clock() - began)
+            synced_at = self._synced_at
+        if full:  # só a janela recém-lida: períodos antigos não devem envelhecer no disco
+            self._save_store(config, raw_rows, registry if registry_ok else None, dict.fromkeys(warnings),
+                             origin, start, undated_since, synced_at, timings)
 
     def _fail(self, generation: int, exc: AccessLookupError) -> None:
         with self._lock:
@@ -676,13 +815,13 @@ class AccessSurgeryService:
             self._error = {'message': exc.message, 'hint': exc.hint, 'code': exc.code}
             self._error_at = self.clock()
 
-    def _assemble(self) -> None:
+    def _assemble(self, synced_at: datetime | None = None) -> None:
         rows = link_suspensions(list(self._base_rows), self._registry)
-        self._synced_at = datetime.now()
+        self._synced_at = synced_at or datetime.now()
         self._version += 1
         self._snapshot = SurgerySnapshot(
             tuple(rows), self._warnings, self._synced_at, self._covered_from, self._undated_since,
-            self._origin, self._version)
+            self._origin, self._version, self._timings)
 
     def _deadline(self, began: float) -> None:
         if self.clock() - began > MAX_JOB_SECONDS:
@@ -695,22 +834,30 @@ class AccessSurgeryService:
         candidates: list[tuple[AccessConfig, str]] = []
         self._set_phase(generation, 'Copiando banco para o disco local')
         manager = self._copy_manager
+        copy_text = ''
         if manager is not None:
-            local, note, info = manager.prepare(config, force=force_copy)
+            local, note, info = manager.prepare(config, force=force_copy, progress=lambda done, total: self._set_phase(
+                generation, f'Copiando banco para o disco local: {done} de {total} MB'))
             if note:
                 warnings.append(note)
             if local is not None:
                 if info.get('copied'):
                     logger.info('Cópia local do Access: %.1f MB em %.1f s', info['megabytes'], info['seconds'])
+                    copy_text = f'cópia de {info["megabytes"]:.0f} MB em {info["seconds"]:.0f} s, '
+                else:
+                    copy_text = 'cópia local reaproveitada, '
                 candidates.append((local, 'cópia local'))
         candidates.append((config, 'rede'))
+        # O limite vale para a leitura: uma cópia demorada não invalida dados bons.
+        began = self.clock()
         base_warnings = list(warnings)
         last_error: Exception | None = None
         for index, (candidate, origin) in enumerate(candidates):
             try:
                 with self._patients.open_readonly(candidate) as connection:
                     data = self._read_with(connection, generation, start, end, full, warnings, began)
-                return (*data, warnings, origin, start if full else self._undated_since)
+                timings = f'{copy_text if origin != "rede" else "sem cópia local, "}leitura em {self.clock() - began:.0f} s'
+                return (*data, warnings, origin, start if full else self._undated_since, timings)
             except Exception as exc:
                 last_error = exc
                 if index < len(candidates) - 1:

@@ -17,7 +17,8 @@
         <button type="submit" class="btn btn-outline-primary" hx-disabled-elt="this"{% if load_state == 'loading' %} disabled{% endif %}>
           {{ icon('refresh-cw') }}<span>Atualizar agora</span></button>
       </form>
-      <small>{% if synced_at %}Atualizado às {{ synced_at.strftime('%H:%M') }}{% if age_minutes %} (há {{ age_minutes }} min){% endif %}{% if origin == 'cópia local' %} · cópia local do banco{% endif %}{% else %}Sem dados carregados{% endif %}</small>
+      <small>{% if synced_at %}Atualizado {{ 'às ' ~ synced_at.strftime('%H:%M') if synced_at.date() == today else 'em ' ~ synced_at.strftime('%d/%m/%Y %H:%M') }}{% if age_text %} ({{ age_text }}){% endif %}{% if origin == 'cópia local' %} · cópia local do banco{% endif %}{% else %}Sem dados carregados{% endif %}</small>
+      {% if timings %}<small>Última carga: {{ timings }}</small>{% endif %}
     </div>
   </header>
 

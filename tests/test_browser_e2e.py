@@ -332,6 +332,75 @@ class BrowserEndToEndTests(unittest.TestCase):
         expect(self.page.locator(f'[data-delete-surgery="{self.surgery_id}"]')).to_have_count(1)
         self.assertEqual([], self.problems)
 
+    # Campo focado (ou o cartão da marcação) livre das barras fixas em 3 pontos.
+    HIDDEN = """() => {
+      const field = document.activeElement;
+      if (!field || field === document.body || field.closest('.sidebar, .main-footer')) return null;
+      const shown = field.matches('[type=checkbox],[type=radio]') ? field.closest('label') || field : field;
+      const box = shown.getBoundingClientRect(), x = box.left + box.width / 2;
+      const points = [box.top + 2, box.top + box.height / 2, box.bottom - 2];
+      const covered = points.some(y => {
+        const hit = document.elementFromPoint(x, y);
+        return !hit || !(shown.contains(hit) || hit.contains(shown));
+      });
+      return covered ? (field.id || field.name || field.textContent.trim() || field.tagName) : null;
+    }"""
+
+    def test_page_follows_the_focused_field_with_tab(self):
+        self.page.set_viewport_size({'width': 1366, 'height': 640})
+        for path in (f'/patient/{self.patient_id}/surgery/request', '/patients/patient/new', '/controle-cirurgias/'):
+            self.page.goto(self.base + path)
+            self.page.wait_for_load_state('load')
+            for key in ('Tab', 'Shift+Tab'):
+                hidden, visited = [], 0
+                for _ in range(75):
+                    self.page.keyboard.press(key)
+                    self.page.evaluate('() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))')
+                    name = self.page.evaluate(self.HIDDEN)
+                    visited += 1
+                    if name:
+                        hidden.append(name)
+                with self.subTest(path=path, key=key):
+                    self.assertEqual([], hidden)
+
+    def test_report_options_form(self):
+        from src.services import access_surgery_service as svc
+        row = svc.SurgeryRow('77', 'Paciente Sintético', date(2026, 11, 1), 'DR. A', 'Ortopedia', '0408050012',
+                             'Artrodese longa de coluna', date.today(), 'Observação ' * 6, 'cancelada', '0',
+                             svc.SuspensionLink('confirmado', 'Clínico', 'Febre alta', 1))
+        other = svc.SurgeryRow('78', 'Outro Sintético', None, 'DR. Éder', 'Ortopedia', '1', 'Osteotomia',
+                               date.today(), '', 'desconhecido', '9')
+        snapshot = svc.SurgerySnapshot((row, other), (), datetime.now(), date(2020, 1, 1), date(2020, 1, 1))
+        service = svc.access_surgery_service
+        with patch.object(service, 'get_view', return_value=svc.ViewState('ready', snapshot, age=5.0)), \
+                patch.object(service, 'is_covered', return_value=True):
+            self.page.goto(f'{self.base}/controle-cirurgias/')
+            groups = self.page.locator('[data-sc-options]')
+            groups.nth(0).locator('summary').click()
+            groups.nth(0).locator('[data-sc-option-search]').fill('eder')
+            expect(groups.nth(0).locator('label:visible')).to_have_count(1)
+            groups.nth(0).locator('label:visible input').check()
+            expect(groups.nth(0).locator('[data-sc-count]')).to_have_text('(1)')
+            columns = groups.nth(3)
+            columns.locator('summary').click()
+            while columns.locator('input:checked').count():
+                columns.locator('input:checked').first.uncheck()
+            self.page.click('button[value="detalhado"]')
+            expect(self.page.locator('[data-sc-report-error]')).to_be_visible()
+            columns.locator('input[value="paciente"]').check()
+            with self.context.expect_page() as opened:
+                self.page.click('button[value="detalhado"]')
+            report = opened.value
+            report.wait_for_load_state('load')
+            self.assertEqual(['Paciente'], report.locator('.sc-report-detail th').all_text_contents())
+            self.assertIn('Outro Sintético', report.content())
+            self.assertNotIn('Paciente Sintético', report.content())
+            # As colunas são lembradas; os filtros, não.
+            self.page.reload()
+            self.assertEqual(['paciente'], [box.get_attribute('value') for box in
+                                            self.page.locator('[data-sc-columns] input:checked').all()])
+            self.assertEqual(0, self.page.locator('input[name="medico"]:checked').count())
+
     def test_static_assets_are_compressed_and_cached(self):
         responses = []
         self.page.on('response', lambda response: responses.append(response)

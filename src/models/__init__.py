@@ -10,12 +10,12 @@ from src.models.calendar_event_status import CalendarEventStatus
 from src.models.specialty import Specialty, SpecialtySettings, SpecialtyProcedure
 from src.models.sync import (
     DeviceSettings, DocumentTemplateArchive, GeneratedDocumentSnapshot, SyncAppliedEvent,
-    SyncAuditRevision, SyncDeviceState, SyncOutbox,
+    SyncAuditRevision, SyncDeviceState, SyncEntityAlias, SyncOutbox, SyncRetryEvent,
 )
 
 __all__ = [
     'User', 'Patient', 'SurgeryRequest', 'CalendarCache', 'CalendarEventStatus',
     'Specialty', 'SpecialtySettings', 'SpecialtyProcedure',
     'DeviceSettings', 'DocumentTemplateArchive', 'GeneratedDocumentSnapshot', 'SyncAppliedEvent',
-    'SyncAuditRevision', 'SyncDeviceState', 'SyncOutbox',
+    'SyncAuditRevision', 'SyncDeviceState', 'SyncEntityAlias', 'SyncOutbox', 'SyncRetryEvent',
 ]

@@ -48,7 +48,7 @@ def _atomic_json(path: Path, value: dict) -> None:
 def _deployment_manifest(shared_data: Path) -> dict:
     path = shared_data / 'deployment.json'
     try:
-        value = json.loads(path.read_text(encoding='utf-8'))
+        value = json.loads(path.read_text(encoding='utf-8-sig'))
         if value.get('deployment_id'):
             return value
     except (OSError, ValueError, AttributeError):
@@ -64,7 +64,7 @@ def _deployment_manifest(shared_data: Path) -> dict:
     if owns_lock:
         try:
             try:
-                value = json.loads(path.read_text(encoding='utf-8'))
+                value = json.loads(path.read_text(encoding='utf-8-sig'))
             except (OSError, ValueError):
                 value = {
                     'deployment_id': str(uuid.uuid4()),
@@ -83,7 +83,7 @@ def _deployment_manifest(shared_data: Path) -> dict:
     for _ in range(100):
         time.sleep(0.1)
         try:
-            value = json.loads(path.read_text(encoding='utf-8'))
+            value = json.loads(path.read_text(encoding='utf-8-sig'))
             if value.get('deployment_id'):
                 return value
         except (OSError, ValueError):
@@ -140,7 +140,7 @@ def _copy_distribution(source_root: Path, destination: Path) -> None:
 def _local_device_uuid(local_data: Path) -> str:
     path = local_data / 'device.json'
     try:
-        value = json.loads(path.read_text(encoding='utf-8'))
+        value = json.loads(path.read_text(encoding='utf-8-sig'))
         if value.get('device_uuid'):
             return str(value['device_uuid'])
     except (OSError, ValueError, AttributeError):
@@ -164,7 +164,7 @@ def _claim_legacy_seed(shared_data: Path, device_uuid: str) -> bool:
         for _ in range(100):
             time.sleep(0.1)
             try:
-                manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
+                manifest = json.loads(manifest_path.read_text(encoding='utf-8-sig'))
                 owner = manifest.get('legacy_seed_device')
                 if owner:
                     return owner == device_uuid
@@ -172,7 +172,7 @@ def _claim_legacy_seed(shared_data: Path, device_uuid: str) -> bool:
                 continue
         raise RuntimeError('Outra estação não concluiu a migração inicial.')
     try:
-        manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
+        manifest = json.loads(manifest_path.read_text(encoding='utf-8-sig'))
         owner = manifest.get('legacy_seed_device')
         if not owner:
             manifest['legacy_seed_device'] = device_uuid

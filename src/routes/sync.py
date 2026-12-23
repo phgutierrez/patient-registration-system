@@ -147,6 +147,44 @@ def sync_now():
             'message': 'Não foi possível acessar a pasta compartilhada agora.',
         }), 503
 
+def _explain(reason: str | None) -> str | None:
+    """Traduz o motivo técnico para quem vai resolver o problema."""
+    if not reason:
+        return None
+    rules = (
+        ('ausente ou removida', 'Falta um arquivo desta estação na pasta compartilhada. Use Reparar sincronização.'),
+        ('Mais de um evento', 'Dois arquivos com o mesmo número (perfil do Windows ou banco copiado). Use Reparar sincronização.'),
+        ('Cadeia de eventos', 'Os arquivos desta estação estão fora de sequência. Use Reparar sincronização.'),
+        ('Falha de integridade', 'Arquivo danificado ou criado com outra chave. Use Reparar sincronização.'),
+        ('Evento inválido', 'Arquivo incompleto na pasta compartilhada. Use Reparar sincronização.'),
+        ('Referência obrigatória ausente', 'A solicitação chegou sem o paciente (falha da versão 3.1.1). '
+                                           'Atualize e abra o sistema no computador que a criou.'),
+        ('ainda não foi', 'Aguardando outro item que ainda não chegou.'),
+        ('Tipo de entidade desconhecido', 'Item criado por uma versão mais nova. Atualize esta estação.'),
+        ('Não foi possível restaurar', 'O item não pôde ser gravado neste computador.'),
+    )
+    return next((text for token, text in rules if token in reason), 'Falha ao ler os dados desta estação.')
+
+
+@sync_bp.post('/reparar')
+@login_required
+@require_admin
+def repair():
+    try:
+        result = sync_service.repair()
+        message = f"Reparo concluído: {result['events']} alteração(ões) lida(s)."
+        if result['unreadable']:
+            message += (
+                f" {result['unreadable']} arquivo(s) danificado(s) não puderam ser lidos; "
+                'confira os registros mais recentes da estação de origem.'
+            )
+        flash(message, 'warning' if result['unreadable'] else 'success')
+    except (OSError, RuntimeError) as exc:
+        current_app.logger.warning('Reparo da sincronização falhou: %s', exc)
+        flash(f'O reparo não foi concluído: {str(exc)[:200]}', 'error')
+    return redirect(url_for('sync.history'))
+
+
 @sync_bp.get('/historico')
 @login_required
 @require_admin
@@ -154,7 +192,11 @@ def history():
     revisions = SyncAuditRevision.query.order_by(
         SyncAuditRevision.created_at.desc(), SyncAuditRevision.id.desc()
     ).limit(250).all()
-    return render_template('sync/history.html', revisions=revisions)
+    runtime = sync_service.runtime
+    overview = sync_service.overview() if runtime and runtime.enabled else None
+    return render_template(
+        'sync/history.html', revisions=revisions, overview=overview, explain=_explain,
+    )
 
 
 @sync_bp.post('/historico/<int:revision_id>/restaurar')

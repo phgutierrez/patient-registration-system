@@ -16,9 +16,16 @@
         return;
       }
       indicator.hidden = false;
-      if (data.last_error || !data.ready) {
+      if (data.problem === 'partial') {
+        // Este computador envia normalmente; parte do que veio dos outros está parada.
+        indicator.classList.add('is-pending');
+        label.textContent = 'Sincronização parcial';
+        indicator.title = `${data.last_error || ''} Um administrador pode ver os detalhes em Histórico Sync.`.trim();
+      } else if (data.last_error || !data.ready) {
         indicator.classList.add('is-error');
-        label.textContent = data.pairing_required ? 'Parear estação' : 'Sincronização indisponível';
+        label.textContent = data.pairing_required
+          ? 'Parear estação'
+          : ({ share: 'Sem acesso à pasta de rede', publish: 'Envio bloqueado' }[data.problem] || 'Sincronização indisponível');
         indicator.title = data.last_error || 'A estação ainda não está pronta.';
       } else if ((data.pending || 0) > 0) {
         indicator.classList.add('is-pending');

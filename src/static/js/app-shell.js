@@ -15,6 +15,52 @@
     return `<i class="${classes}" aria-hidden="true">${svg}</i>`;
   };
 
+  // Tab: o navegador considera visível um campo que está atrás das barras fixas
+  // (rodapé, botões do formulário, faixa do paciente) e não rola a página.
+  function coveringBars(field) {
+    const middle = window.innerHeight / 2;
+    let top = 0;
+    let bottom = window.innerHeight;
+    document.querySelectorAll('.main-content *, .main-footer').forEach((element) => {
+      if (element.contains(field)) return;
+      const position = getComputedStyle(element).position;
+      if (position !== 'fixed' && position !== 'sticky') return;
+      const box = element.getBoundingClientRect();
+      const target = field.getBoundingClientRect();
+      const sameColumn = box.width && box.height && box.left < target.right && box.right > target.left;
+      if (!sameColumn || box.bottom <= 0 || box.top >= window.innerHeight) return;
+      if (box.top < middle && box.bottom < middle) top = Math.max(top, box.bottom);
+      else if (box.top > middle) bottom = Math.min(bottom, box.top);
+    });
+    return { top, bottom };
+  }
+
+  function revealFocusedField(field) {
+    if (!field || field === document.body || !field.isConnected) return;
+    if (field.closest('.modal, .sidebar, .main-footer')) return;
+    for (let bar = field; bar && bar !== document.body; bar = bar.parentElement) {
+      if (['fixed', 'sticky'].includes(getComputedStyle(bar).position)) return; // já está sempre à vista
+    }
+    const margin = 16;
+    const { top, bottom } = coveringBars(field);
+    // Em marcações, o que importa ver é o cartão inteiro com o texto.
+    const shown = field.matches('input[type="checkbox"], input[type="radio"]')
+      ? field.closest('label') || field : field;
+    const box = shown.getBoundingClientRect();
+    let shift = 0;
+    if (box.top < top + margin || box.height > bottom - top - 2 * margin) shift = box.top - top - margin;
+    else if (box.bottom > bottom - margin) shift = box.bottom - bottom + margin;
+    if (Math.abs(shift) > 1) window.scrollBy({ top: shift, behavior: 'instant' });
+  }
+
+  let tabPressed = false;
+  document.addEventListener('keydown', (event) => { tabPressed = event.key === 'Tab'; }, true);
+  document.addEventListener('pointerdown', () => { tabPressed = false; }, true);
+  document.addEventListener('focusin', (event) => {
+    // Também com Tab mantido pressionado; espera a rolagem do próprio navegador.
+    if (tabPressed) requestAnimationFrame(() => revealFocusedField(event.target));
+  });
+
   const DESKTOP_BREAKPOINT = 768;
   const SIDEBAR_KEY = 'sidebarPinned';
 

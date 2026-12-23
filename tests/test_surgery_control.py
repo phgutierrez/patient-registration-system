@@ -1,4 +1,7 @@
+import gzip
+import json
 import os
+import re
 import tempfile
 import threading
 import time
@@ -603,7 +606,7 @@ class LoaderBehaviourTests(unittest.TestCase):
         local = AccessConfig(host='', share_path='', filename='copia.accdb', source='local', local_path='C:\\cache\\copia.accdb')
 
         class Manager:
-            def prepare(self, config, force=False):
+            def prepare(self, config, force=False, progress=None):
                 return local, None, {'copied': False, 'seconds': 0, 'megabytes': 1}
 
         opened = []
@@ -628,6 +631,98 @@ class LoaderBehaviourTests(unittest.TestCase):
         self.assertEqual(['local', 'network'], opened)
         self.assertEqual('rede', fallback.snapshot.origin)
         self.assertTrue(any('cópia local' in w for w in fallback.snapshot.warnings))
+
+
+class StoredReadingTests(unittest.TestCase):
+    """A última leitura fica em disco: reabrir o sistema não espera o Access."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.store = Path(self.tmp.name) / svc.STORE_FILENAME
+        self.tables = make_tables(
+            [surgery(1, 'Ana', datetime(2026, 11, 24), 0), surgery(2, 'Bia', None, None)],
+            suspensions=[('Ana', 'Ortopedia', datetime(2026, 11, 24), 'Clínico', 'Febre', 'CANCELADA')])
+
+    def service(self, **kwargs):
+        service = new_service(**kwargs)
+        service._store_path = self.store
+        return service
+
+    def read(self, service, config=CONFIG):
+        connection = FakeConnection(self.tables)
+        with patch_pyodbc(connection):
+            return service.get_view(config, TODAY), connection
+
+    def test_reopening_shows_the_same_data_without_reading_access(self):
+        first, _ = self.read(self.service())
+        second, connection = self.read(self.service())
+        self.assertEqual('ready', second.status)
+        self.assertEqual([], connection.executed)
+        self.assertEqual(first.snapshot.rows, second.snapshot.rows)
+        self.assertEqual('Febre', second.snapshot.rows[0].vinculo.descricao)
+        self.assertEqual(first.snapshot.synced_at, second.snapshot.synced_at)
+        self.assertIn('leitura em', second.snapshot.timings)
+
+    def test_old_reading_is_shown_while_a_new_one_runs(self):
+        self.read(self.service())
+        self.tables = make_tables([surgery(3, 'Caio', datetime(2026, 11, 25), 1)])
+        service = self.service(background=True, refresh_minutes=1)
+        connection = FakeConnection(self.tables, gate=threading.Event())
+        with gzip.open(self.store, 'rt', encoding='utf-8') as handle:
+            data = json.load(handle)
+        data['synced_at'] = '2026-11-20T10:00:00'
+        with gzip.open(self.store, 'wt', encoding='utf-8') as handle:
+            json.dump(data, handle)
+        with patch_pyodbc(connection):
+            state = service.get_view(CONFIG, TODAY)
+            self.assertEqual(('loading', True), (state.status, state.refreshing))
+            self.assertEqual(['Ana', 'Bia'], [row.paciente for row in state.snapshot.rows])
+            connection.gate.set()
+            self.assertTrue(wait_until(lambda: service.get_view(CONFIG, TODAY).status == 'ready'))
+            self.assertEqual(['Caio'], [r.paciente for r in service.get_view(CONFIG, TODAY).snapshot.rows])
+            self.assertTrue(wait_until(lambda: not self.store.with_suffix('.tmp').exists()))
+
+    def test_damaged_or_foreign_file_is_ignored(self):
+        self.read(self.service())
+        other = AccessConfig(host='outro', share_path='share', filename='db.accdb')
+        self.assertTrue(self.read(self.service(), other)[1].executed)
+        for content in (b'lixo', b''):
+            self.store.write_bytes(content)
+            state, connection = self.read(self.service())
+            self.assertEqual('ready', state.status)
+            self.assertTrue(connection.executed)
+
+    def test_slow_copy_does_not_expire_the_reading(self):
+        now = [0.0]
+
+        class SlowCopy:
+            def prepare(self, config, force=False, progress=None):
+                progress(1, 380)
+                now[0] += svc.MAX_JOB_SECONDS * 2
+                return None, None, {'copied': False}
+
+        service = self.service(copy_manager=SlowCopy(), clock=lambda: now[0])
+        self.assertEqual('ready', self.read(service)[0].status)
+
+    def test_copy_progress_keeps_the_load_alive_and_is_shown(self):
+        now, seen = [0.0], []
+        service = self.service(clock=lambda: now[0])
+        test = self
+
+        class Copy:
+            def prepare(self, config, force=False, progress=None):
+                for done in range(0, 400, 100):
+                    now[0] += svc.STUCK_AFTER_SECONDS - 1
+                    progress(done, 380)
+                    state = service.get_view(CONFIG, TODAY)
+                    test.assertEqual('loading', state.status)
+                    seen.append(state.phase)
+                return None, None, {'copied': False}
+
+        service._copy_manager = Copy()
+        self.read(service)
+        self.assertIn('100 de 380 MB', seen[1])
 
 
 class OpenReadonlyTests(unittest.TestCase):
@@ -702,6 +797,20 @@ class LocalCopyManagerTests(unittest.TestCase):
         self.prepare()
         _, _, info = self.prepare(force=True)
         self.assertFalse(info['copied'])
+
+    def test_copy_is_reused_after_restarting_the_system(self):
+        self.prepare()
+        cache = self.root / 'cache'
+
+        def restarted():
+            return LocalCopyManager(cache, enabled=True, max_mb=1, min_interval=600, clock=lambda: self.now[0],
+                                    disk_usage=lambda path: self.free).prepare(CONFIG)[2]
+
+        self.assertFalse(restarted()['copied'])
+        next(cache.glob('*.accdb')).write_bytes(b'incompleto')  # não é o que foi registrado
+        self.assertTrue(restarted()['copied'])
+        next(cache.glob('*.json')).write_text('lixo')
+        self.assertTrue(restarted()['copied'])
 
     def test_changed_source_waits_for_min_interval_unless_forced(self):
         self.prepare()
@@ -885,7 +994,7 @@ class SurgeryControlRoutesTests(unittest.TestCase):
             html = self.get('/controle-cirurgias/?view=month&date=2026-11-24')
         for text in ('Paciente Teste', 'Artrodese', '(0408050012)', 'Clínico', 'Febre alta', 'Obs importante',
                      'Novembro de 2026', 'Aviso de teste', 'sem data programada', 'Status desconhecido (9)',
-                     'desde 11/2025', 'Atualizado às 10:00'):
+                     'desde 11/2025', 'Atualizado em 24/11/2026 10:00'):
             self.assertIn(text, html)
         self.assertNotIn('hx-trigger="every', html)
 
@@ -1060,6 +1169,60 @@ class SurgeryControlRoutesTests(unittest.TestCase):
         self.assertIn('Total geral: 1 cirurgia(s)', canceled)
         self.assertNotIn('Status Estranho', canceled)
         self.assertIn('Nenhuma cirurgia encontrada no período', empty)
+
+    def report_rows(self):
+        def row(number, name, doctor, code, title, status='realizada', link=None):
+            return svc.SurgeryRow(str(number), name, None, doctor, 'Ortopedia', code, title,
+                                  date(2026, 11, 24), '', status, '1', link)
+        return [
+            row(1, 'Ana', 'DR. A', '111', 'Artrodese'),
+            row(2, 'Bia', 'Dr A', '222', 'Osteotomia', 'cancelada', svc.SuspensionLink('confirmado', 'Clínico', 'Febre', 1)),
+            row(3, 'Caio', 'DR. B', '222', 'Osteotomia', 'cancelada', svc.SuspensionLink('nao_localizado')),
+            row(4, 'Davi', '', '', ''),
+        ]
+
+    def test_report_columns_can_be_chosen(self):
+        self.login(self.admin_id)
+        base = '/controle-cirurgias/relatorio?tipo=detalhado&de=2026-11-24&ate=2026-11-24'
+        with self.state(self.ready()):
+            html = self.get(base + '&col=paciente&col=especialidade&col=inexistente')
+            default = self.get(base + '&col=inexistente')
+        self.assertEqual(['paciente', 'especialidade'], re.findall(r'<th class="sc-col-(\w+)"', html)[:2])
+        self.assertEqual(2, len(re.findall(r'<th class="sc-col-', html)))
+        self.assertNotIn('Obs importante', html)
+        self.assertNotIn('Febre alta', html)
+        self.assertIn('Ver sintético', html)
+        self.assertEqual(10, len(re.findall(r'<th class="sc-col-', default)))
+
+    def test_report_filters_combine_and_are_printed_in_the_header(self):
+        self.login(self.admin_id)
+        base = '/controle-cirurgias/relatorio?de=2026-11-01&ate=2026-11-30&tipo='
+        cases = {
+            '&medico=dr+a': {'Ana', 'Bia'}, '&medico=dr+a&medico=-': {'Ana', 'Bia', 'Davi'},
+            '&medico=dr+a&proc=222': {'Bia'}, '&motivo=clinico': {'Bia'}, '&proc=-': {'Davi'},
+            '&medico=ninguem': set(), '&medico=': {'Ana', 'Bia', 'Caio', 'Davi'},
+        }
+        with self.state(self.ready(rows=self.report_rows())):
+            for query, expected in cases.items():
+                with self.subTest(query=query):
+                    html = self.get(base + 'detalhado' + query)
+                    self.assertEqual(expected, {n for n in ('Ana', 'Bia', 'Caio', 'Davi') if f'>{n}</td>' in html})
+            html = self.get(base + 'sintetico&medico=dr+a&proc=222&col=paciente')
+            page = self.get('/controle-cirurgias/?date=2026-11-24')
+        self.assertIn('Médico: <strong>DR. A</strong>', html)
+        self.assertIn('Osteotomia (222)', html)
+        self.assertNotIn('Artrodese', html)
+        self.assertNotIn('Bia', html)
+        self.assertRegex(html, r'tipo=detalhado[^"]*medico=dr\+a')
+        self.assertIn('Médico não informado', page)
+        self.assertEqual(1, page.count('name="medico" value="dr a"'))
+
+    def test_admin_login_starts_loading_and_failure_does_not_block_it(self):
+        from src.routes import surgery_control
+        with self.app.test_request_context(), patch.dict(self.app.config, TESTING=False), \
+                patch.object(self.service, 'get_view', side_effect=RuntimeError('x')) as view:
+            surgery_control.preload()
+            view.assert_called_once()
 
     def test_report_dates_are_validated_and_limited(self):
         self.login(self.admin_id)

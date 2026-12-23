@@ -1,6 +1,6 @@
 @echo off
 setlocal
-title Sistema de Ortopedia v3.1.1 - Modo local
+title Sistema de Ortopedia v3.2.0 - Modo local
 cd /d "%~dp0"
 
 if not exist ".venv\Scripts\python.exe" (

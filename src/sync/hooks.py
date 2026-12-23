@@ -100,5 +100,8 @@ def install_sync_hooks(sync_service) -> None:
 
     @event.listens_for(Session, 'after_commit')
     def wake_sync_worker(session):
+        # Os commits do próprio ciclo não pedem outro ciclo.
+        if sync_service.in_cycle():
+            return
         if has_app_context() and current_app.config.get('SYNC_ENABLED', False):
             sync_service.wake()
